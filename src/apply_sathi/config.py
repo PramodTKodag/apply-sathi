@@ -1,0 +1,345 @@
+"""Load and validate the user's profile.yaml and search.yaml."""
+
+from datetime import time
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+from apply_sathi.portals.registry import build_portal
+from apply_sathi.salary import SalaryRange
+
+SUPPORTED_PORTALS = frozenset({"naukri"})
+PROFILE_FILE = Path("config/profile.yaml")
+SEARCH_FILE = Path("config/search.yaml")
+_NESTED_FACTS = ("skill_years", "extra")
+# Playwright browsers live in this gitignored folder under the project root,
+# not in the user's global cache.
+PLAYWRIGHT_BROWSERS_DIRNAME = ".playwright-browsers"
+
+
+class ConfigError(Exception):
+    """A config file is missing or invalid; the message names the bad field."""
+
+
+def format_number(value: float) -> str:
+    """Render 8.0 as "8" and 6.5 as "6.5"."""
+    return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
+def _format_fact(value: object) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, int | float):
+        return format_number(value)
+    return str(value)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+WorkMode = Literal["remote", "hybrid", "onsite"]
+FactValue = str | int | float | bool
+
+
+class PreferredLocation(_Strict):
+    name: str = Field(min_length=1)
+    priority: int = Field(ge=1)
+
+
+class Facts(_Strict):
+    total_experience_years: float = Field(ge=0, le=60)
+    current_ctc_lpa: float | None = Field(default=None, gt=0)
+    expected_ctc_lpa: float | None = Field(default=None, gt=0)
+    expected_ctc_range_lpa: tuple[float, float] | None = None
+    notice_period_days: int = Field(ge=0, le=365)
+    notice_negotiable: bool = False
+    current_location: str = Field(min_length=1)
+    preferred_locations: list[PreferredLocation] = Field(default_factory=list)
+    willing_to_relocate: bool = False
+    work_modes: list[WorkMode] = Field(default_factory=list)
+    highest_education: str = ""
+    skill_years: dict[str, float] = Field(default_factory=dict)
+    extra: dict[str, FactValue] = Field(default_factory=dict)
+
+    @field_validator("expected_ctc_range_lpa")
+    @classmethod
+    def _range_is_ordered(cls, value: tuple[float, float] | None) -> tuple[float, float] | None:
+        if value is not None and value[0] > value[1]:
+            raise ValueError("minimum must not exceed maximum")
+        return value
+
+    @field_validator("preferred_locations")
+    @classmethod
+    def _locations_are_unique(cls, value: list[PreferredLocation]) -> list[PreferredLocation]:
+        names = [location.name.casefold() for location in value]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate preferred location: {', '.join(duplicates)}")
+        return value
+
+    def known_keys(self) -> set[str]:
+        scalar = {name for name in type(self).model_fields if name not in _NESTED_FACTS}
+        nested = {f"skill_years.{key}" for key in self.skill_years}
+        nested |= {f"extra.{key}" for key in self.extra}
+        return scalar | nested
+
+    def flat(self) -> dict[str, object]:
+        """Every set fact as `key -> JSON value`; nested maps become `skill_years.python`."""
+        flat: dict[str, object] = {}
+        for name, value in self.model_dump(mode="json").items():
+            if name in _NESTED_FACTS:
+                for sub_key, sub_value in value.items():
+                    flat[f"{name}.{sub_key}"] = sub_value
+            elif value is not None:
+                flat[name] = value
+        return flat
+
+
+class Profile(_Strict):
+    reviewed: bool = False
+    resume_path: Path
+    facts: Facts
+    never_disclose: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _never_disclose_keys_exist(self) -> Profile:
+        unknown = sorted(set(self.never_disclose) - self.facts.known_keys())
+        if unknown:
+            raise ValueError(f"never_disclose has unknown fact keys: {', '.join(unknown)}")
+        return self
+
+    def disclosable_facts(self) -> dict[str, object]:
+        hidden = set(self.never_disclose)
+        return {key: value for key, value in self.facts.flat().items() if key not in hidden}
+
+    def never_disclosed_values(self) -> list[str]:
+        flat = self.facts.flat()
+        values: list[str] = []
+        for key in self.never_disclose:
+            if key not in flat:
+                continue
+            value = flat[key]
+            if key == "preferred_locations":
+                elements = [location.name for location in self.facts.preferred_locations]
+            else:
+                elements = value if isinstance(value, list | tuple) else [value]
+            values.extend(_format_fact(item) for item in elements if item is not None)
+        return values
+
+
+class PortalConfig(_Strict):
+    enabled: bool = True
+    search_urls: list[HttpUrl] = Field(default_factory=list)
+    daily_apply_cap: int = Field(default=15, ge=1, le=50)
+    max_result_pages_per_search: int = Field(default=3, ge=1, le=10)
+
+
+class RoleTrack(_Strict):
+    name: str = Field(min_length=1)
+    priority: int = Field(ge=1)
+    description: str = Field(min_length=1)
+
+
+class Filters(_Strict):
+    min_seniority: Literal["senior", "mid", "any"] = "senior"
+    employment_types: list[Literal["full_time", "contract", "internship"]] = Field(
+        default_factory=lambda: ["full_time"], min_length=1
+    )
+    salary_lpa: SalaryRange
+    senior_min_years: float = Field(default=6, ge=0)
+    exclude_companies: list[str] = Field(default_factory=list)
+
+
+class ClaudeCodeConfig(_Strict):
+    cli_path: str = "claude"
+
+
+class ClaudeConfig(_Strict):
+    backend: Literal["claude_code", "anthropic_api"] = "claude_code"
+    first_pass_model: str = "claude-haiku-5-5"  # noqa: S105 - model id, not a password
+    shortlist_model: str = "claude-sonnet-5-5"
+    answer_model: str = "claude-sonnet-5-5"
+    timeout_seconds: int = Field(default=120, ge=10, le=600)
+    max_calls_per_day: int = Field(default=300, ge=1)
+    claude_code: ClaudeCodeConfig = Field(default_factory=ClaudeCodeConfig)
+
+
+class ScoringConfig(_Strict):
+    shortlist_min_first_pass: int = Field(default=55, ge=0, le=100)
+    apply_threshold: int = Field(default=70, ge=0, le=100)
+
+
+class AnsweringConfig(_Strict):
+    reply_timeout_minutes: int = Field(default=10, ge=1, le=120)
+    confirm_claude_answers: bool = True
+
+
+class ScheduleConfig(_Strict):
+    timezone: str = "Asia/Kolkata"
+    search_times: list[time] = Field(min_length=1)
+    active_hours: tuple[time, time]
+    digest_time: time
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"unknown timezone {value!r}") from exc
+        return value
+
+    @field_validator("active_hours")
+    @classmethod
+    def _start_before_end(cls, value: tuple[time, time]) -> tuple[time, time]:
+        if value[0] >= value[1]:
+            raise ValueError("start must be before end")
+        return value
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+
+class LimitsConfig(_Strict):
+    daily_apply_cap: int = Field(default=15, ge=1, le=50)
+    gap_seconds: tuple[int, int] = (60, 120)
+    approval_expiry_hours: int = Field(default=48, ge=1)
+
+    @field_validator("gap_seconds")
+    @classmethod
+    def _gap_is_ordered(cls, value: tuple[int, int]) -> tuple[int, int]:
+        if value[0] < 0 or value[0] > value[1]:
+            raise ValueError("use [min, max] with 0 <= min <= max")
+        return value
+
+
+class BehaviourConfig(_Strict):
+    approval_mode: Literal["every_apply", "auto_when_confident"] = "every_apply"
+    on_block: Literal["pause", "retry_next_schedule"] = "pause"
+
+
+class BrowserConfig(_Strict):
+    channel: Literal["chrome", "chromium"] = "chrome"
+    profile_dir: Path = Path("data/browser-profile")
+
+
+class SearchConfig(_Strict):
+    portals: dict[str, PortalConfig]
+    role_tracks: list[RoleTrack] = Field(min_length=1)
+    filters: Filters
+    claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
+    scoring: ScoringConfig = Field(default_factory=ScoringConfig)
+    answering: AnsweringConfig = Field(default_factory=AnsweringConfig)
+    schedule: ScheduleConfig
+    limits: LimitsConfig = Field(default_factory=LimitsConfig)
+    behaviour: BehaviourConfig = Field(default_factory=BehaviourConfig)
+    browser: BrowserConfig = Field(default_factory=BrowserConfig)
+
+    @field_validator("portals")
+    @classmethod
+    def _portals_supported(cls, value: dict[str, PortalConfig]) -> dict[str, PortalConfig]:
+        if not value:
+            raise ValueError("configure at least one portal")
+        unknown = sorted(set(value) - SUPPORTED_PORTALS)
+        if unknown:
+            supported = ", ".join(sorted(SUPPORTED_PORTALS))
+            raise ValueError(f"unsupported portal(s): {', '.join(unknown)}; supported: {supported}")
+        return value
+
+    @field_validator("role_tracks")
+    @classmethod
+    def _track_names_unique(cls, value: list[RoleTrack]) -> list[RoleTrack]:
+        names = [track.name for track in value]
+        if len(names) != len(set(names)):
+            raise ValueError("role track names must be unique")
+        return value
+
+
+class AppConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    root: Path
+    profile: Profile
+    search: SearchConfig
+
+    def path(self, relative: Path) -> Path:
+        return relative if relative.is_absolute() else self.root / relative
+
+    @property
+    def data_dir(self) -> Path:
+        return self.root / "data"
+
+    def enabled_portals(self) -> dict[str, PortalConfig]:
+        return {name: portal for name, portal in self.search.portals.items() if portal.enabled}
+
+
+def _read_yaml(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        raise ConfigError(f"{path} not found. Run `apply-sathi init` and fill it in.")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain a mapping at the top level")
+    return data
+
+
+def _describe(path: Path, exc: ValidationError) -> str:
+    lines = [f"{path} is invalid:"]
+    for error in exc.errors():
+        location = ".".join(str(part) for part in error["loc"]) or "(top level)"
+        lines.append(f"  - {location}: {error['msg']}")
+    return "\n".join(lines)
+
+
+def load_config(root: Path) -> AppConfig:
+    root = root.resolve()
+    profile_path, search_path = root / PROFILE_FILE, root / SEARCH_FILE
+    try:
+        profile = Profile.model_validate(_read_yaml(profile_path))
+    except ValidationError as exc:
+        raise ConfigError(_describe(profile_path, exc)) from exc
+    try:
+        search = SearchConfig.model_validate(_read_yaml(search_path))
+    except ValidationError as exc:
+        raise ConfigError(_describe(search_path, exc)) from exc
+    return AppConfig(root=root, profile=profile, search=search)
+
+
+def dry_run_problems(config: AppConfig) -> list[str]:
+    problems = []
+    if not any(portal.search_urls for portal in config.enabled_portals().values()):
+        problems.append("search.yaml: add at least one search URL to an enabled portal")
+    for name, portal in config.enabled_portals().items():
+        urls = [str(url) for url in portal.search_urls]
+        problems.extend(build_portal(name).search_url_problems(urls))
+    resume = config.path(config.profile.resume_path)
+    if not resume.is_file():
+        problems.append(f"profile.yaml: resume not found at {resume}")
+    return problems
+
+
+def run_readiness_problems(config: AppConfig) -> list[str]:
+    problems = []
+    facts = config.profile.facts
+    if not config.profile.reviewed:
+        problems.append("profile.yaml: set `reviewed: true` after checking every fact")
+    if facts.current_ctc_lpa is None:
+        problems.append("profile.yaml: facts.current_ctc_lpa is empty")
+    if facts.expected_ctc_lpa is None:
+        problems.append("profile.yaml: facts.expected_ctc_lpa is empty")
+    return problems + dry_run_problems(config)

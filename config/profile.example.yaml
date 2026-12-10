@@ -1,0 +1,28 @@
+# Facts about you. apply-sathi answers application questions only from these.
+# Check every value, then set reviewed: true. Until then only `apply-sathi dry-run` works.
+reviewed: false
+resume_path: ./Resume.pdf
+
+facts:
+  total_experience_years: 5
+  current_ctc_lpa:              # e.g. 12 (lakhs per annum); required before `run`
+  expected_ctc_lpa:             # e.g. 16; required before `run`; the single number always given
+  expected_ctc_range_lpa:       # optional, e.g. [15, 20]; used only when a range is asked
+  notice_period_days: 30
+  notice_negotiable: true
+  current_location: Hyderabad
+  preferred_locations:          # priority 1 = most wanted; each city once
+    - {name: Hyderabad, priority: 1}
+    - {name: Chennai, priority: 2}
+    - {name: Noida, priority: 2}
+  willing_to_relocate: true
+  work_modes: [remote, hybrid, onsite]
+  highest_education: "B.E. Computer Engineering"
+  skill_years:                  # years of hands-on use per skill; keys are lower-case
+    python: 5
+    django: 3
+  extra: {}                     # any other fact, e.g. github: "https://github.com/you"
+
+# Fact keys never sent to Claude; the bot may fill them on portal forms from your profile.
+# Keys look like: current_ctc_lpa, skill_years.python, extra.github
+never_disclose: []

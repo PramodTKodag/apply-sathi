@@ -1,0 +1,22 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<section class="styles_job-desc-container__x1">
+  <div>Build payment APIs in Python and Django.</div>
+  <div>Employment Type: Full Time, Permanent</div>
+</section>
+<button id="apply-button">Apply</button>
+<script>
+// Checkboxes without labels: the bot cannot tell what each box means.
+document.getElementById("apply-button").addEventListener("click", () => {
+  const drawer = document.createElement("div");
+  drawer.className = "chatbot_DrawerContentWrapper";
+  drawer.innerHTML =
+    '<div class="botMsg"><span>Which of these tools have you used?</span></div>' +
+    '<span><input type="checkbox" name="tool"> Docker</span>' +
+    '<span><input type="checkbox" name="tool"> Kubernetes</span>' +
+    '<div class="sendMsg">Save</div>';
+  document.body.appendChild(drawer);
+});
+</script>
+</body></html>

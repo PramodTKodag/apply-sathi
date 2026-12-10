@@ -1,0 +1,32 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<div class="chatbot_Drawer">
+  <div class="chatbot_MessageContainer">
+    <div class="chatbot_ListItem botItem"><div class="botMsg"><span class="msg">Please upload your resume.</span></div></div>
+  </div>
+  <div class="chatbot_Inputs">
+    <input type="file" class="chatbot_Uploader" accept=".pdf,.doc,.docx" hidden>
+    <div class="textArea_input" contenteditable="true"></div>
+    <div id="sendMsg__u1" class="send disabled"><div class="sendMsg">Save</div></div>
+  </div>
+</div>
+<script>
+// The live resume-upload question: a hidden file input next to the usual text box. Choosing a
+// file enables Save; sending adds the next bot message. window.uploadedFiles lists what was sent.
+window.uploadedFiles = [];
+const wrapper = document.querySelector(".send");
+const uploader = document.querySelector(".chatbot_Uploader");
+uploader.addEventListener("change", () => {
+  wrapper.classList.toggle("disabled", uploader.files.length === 0);
+});
+document.querySelector(".sendMsg").addEventListener("click", () => {
+  if (wrapper.classList.contains("disabled")) return;
+  window.uploadedFiles.push(...[...uploader.files].map((file) => file.name));
+  const item = document.createElement("div");
+  item.className = "chatbot_ListItem botItem";
+  item.innerHTML = '<div class="botMsg"><span class="msg">Thanks, got your resume.</span></div>';
+  document.querySelector(".chatbot_MessageContainer").appendChild(item);
+});
+</script>
+</body></html>

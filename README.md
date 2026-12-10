@@ -1,0 +1,122 @@
+# apply-sathi
+
+A supervised job-application assistant that runs on your Mac. It searches job portals you
+choose (Naukri today), filters and scores each job against your resume with Claude, sends
+every match to you on Telegram for Approve/Skip, and applies only to the jobs you approve.
+Application questions are answered from your own profile facts; anything uncertain is sent
+to you instead of guessed.
+
+## What it will never do
+
+- Apply without your approval (unless you set `behaviour.approval_mode: auto_when_confident`).
+- Solve captchas, OTPs or other verification. It pauses and tells you on Telegram.
+- Apply on company websites. Those jobs are listed in the daily summary for you.
+- Store secrets in files. Tokens and keys live in macOS Keychain only.
+
+## Before you use this
+
+- It automates a third-party job site, and that site's terms may forbid automation.
+- Your account can be restricted or banned. You use this at your own risk.
+- It is supervised by design: you approve every application, and a daily cap applies. Do
+  not use it to mass-apply.
+
+## Requirements
+
+- macOS, Google Chrome, [uv](https://docs.astral.sh/uv/)
+- Platform: built and tested on macOS only (launchd service; headed Chrome needs a desktop
+  session). Other systems are untested.
+- A Telegram account
+- One Claude option:
+  - `claude_code` (default): Claude Code installed and logged in on this Mac with a Claude
+    Pro or Max subscription
+  - `anthropic_api`: an Anthropic API key (billed per use)
+
+## Setup
+
+```bash
+uv sync --locked
+uv run apply-sathi init
+```
+
+The browser is your installed Google Chrome. Only if you set `browser.channel: chromium`
+in `config/search.yaml`, also run
+`PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers uv run playwright install chromium`.
+
+1. **Fill in your facts.** Edit `config/profile.yaml` (experience, notice period, CTC,
+   skill years, `resume_path`) and `config/search.yaml` (search URLs, role tracks, filters,
+   schedule, caps). Paste Naukri search URLs without a salary filter (no `ctcFilter`); set
+   `filters.salary_lpa` (`min` and `max`, in LPA) and the bot adds the salary filter to every
+   search. Only `min` skips jobs; `max` just narrows the search. Both files are gitignored.
+   Put your resume PDF where `resume_path` points. Set `reviewed: true` in `profile.yaml`
+   once every fact is checked; `run` needs it, together with both CTC values. Facts listed
+   under `never_disclose` are never sent to Claude; the bot may fill them on portal forms
+   from your profile.
+2. **Claude.** Set `claude.backend` in `config/search.yaml` to match:
+   - `claude_code` (default): Claude Code must be installed and logged in on this Mac with
+     a Pro or Max subscription. If it is not, run `claude`, then `/login`, once. apply-sathi
+     stores nothing for this option.
+   - `anthropic_api`: create a key in the Anthropic Console, then run
+     `uv run apply-sathi secrets set anthropic`.
+3. **Telegram bot.** In Telegram, message @BotFather, send `/newbot`, copy the token, then:
+   ```bash
+   uv run apply-sathi secrets set telegram
+   uv run apply-sathi telegram link   # then send any message to your bot
+   ```
+4. **Portal login.** `uv run apply-sathi login` opens a dedicated Chrome profile. Log in to
+   Naukri by hand (including any OTP) and press Enter in the terminal.
+5. **Check.** `uv run apply-sathi check` must end with "Ready to run."
+6. **Inspect.** `uv run apply-sathi inspect` checks that the page code still matches Naukri.
+   Every line should say `ok`.
+7. **Dry run.** `uv run apply-sathi dry-run` searches and scores once. Telegram shows what
+   would be sent for approval; nothing is applied.
+8. **Run.** `uv run apply-sathi run` in a terminal, or `uv run apply-sathi install-service`
+   to start it at login (launchd). Stop it with `uv run apply-sathi uninstall-service`.
+
+## Daily use
+
+- Tap **Approve** or **Skip** on each job. Unanswered requests expire after 48 hours
+  (`limits.approval_expiry_hours`).
+- When a question needs you, reply to the message (or tap **Use suggested**).
+- `uv run apply-sathi status` shows today's progress.
+- A daily summary arrives at `schedule.digest_time`.
+
+## When it pauses
+
+apply-sathi pauses and tells you on Telegram when the portal shows a captcha or OTP, when
+you are logged out, when Claude's credential fails, or after 3 failed applications in a row.
+
+1. Fix the cause in the apply-sathi Chrome window (solve the check or log in again).
+2. Run `uv run apply-sathi resume`.
+
+If Claude Code reports it is not logged in, run `claude` and `/login` again, then
+`uv run apply-sathi resume`.
+
+If applications keep failing, the portal's page layout probably changed. Run
+`uv run apply-sathi inspect` (stop the service first) and update the selectors in
+`src/apply_sathi/portals/naukri.py`; HTML snapshots are saved in `data/snapshots/`.
+
+## Files and privacy
+
+| Path | Contents |
+|---|---|
+| `data/apply-sathi.db` | jobs, decisions, answers you gave (owner-only, 0600) |
+| `data/browser-profile/` | the dedicated Chrome profile with your portal login (0700) |
+| `data/logs/` | logs with secrets redacted (0700); failure screenshots in `data/logs/screenshots/` are kept 30 days |
+| `data/snapshots/` | HTML snapshots saved by `inspect` (0700) |
+| macOS Keychain, service `apply-sathi` | Telegram token, plus the Anthropic API key only when `claude.backend` is `anthropic_api` |
+
+Job descriptions are untrusted input. Claude never gets tools, files or a browser; its
+output is validated in code, and answers may only use facts from your profile.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff format && uv run ruff check
+```
+
+Tests never call Naukri, Claude or Telegram.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). Provided "as is", without warranty. You are responsible for how you use it and for following the job portal's terms.

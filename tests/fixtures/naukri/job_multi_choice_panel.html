@@ -1,0 +1,41 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<div class="chatbot_Drawer">
+  <div class="chatbot_MessageContainer">
+    <div class="chatbot_ListItem botItem"><div class="botMsg"><span class="msg">Which Python frameworks have you used in production?</span></div></div>
+  </div>
+  <div class="chatbot_Inputs">
+    <div class="mcc__checkbox-container" style="width: 400px"><input type="checkbox" class="mcc__checkbox" id="fw-fastapi" value="FastAPI" style="display: none"><label class="mcc__label" for="fw-fastapi">FastAPI</label></div>
+    <div class="mcc__checkbox-container" style="width: 400px"><input type="checkbox" class="mcc__checkbox" id="fw-flask" value="Flask" style="display: none"><label class="mcc__label" for="fw-flask">Flask</label></div>
+    <div class="mcc__checkbox-container" style="width: 400px"><input type="checkbox" class="mcc__checkbox" id="fw-django" value="Django" style="display: none"><label class="mcc__label" for="fw-django">Django</label></div>
+    <div class="mcc__checkbox-container" style="width: 400px"><input type="checkbox" class="mcc__checkbox" id="fw-asyncio" value="AsyncIO" style="display: none"><label class="mcc__label" for="fw-asyncio">AsyncIO</label></div>
+    <div class="mcc__checkbox-container" style="width: 400px"><input type="checkbox" class="mcc__checkbox" id="fw-none" value="None" style="display: none"><label class="mcc__label" for="fw-none">None</label></div>
+    <div id="sendMsg__m1" class="send disabled"><div class="sendMsg">Save</div></div>
+  </div>
+</div>
+<script>
+// A multi-select panel shaped like the single-choice one: hidden checkbox inputs with label[for]
+// labels. Save stays disabled until at least one box is ticked, and does nothing while disabled.
+// Sending records the ticked labels and adds the next bot message.
+// Setting window.naukriAcceptsAnswers = false keeps Save disabled.
+window.answers = [];
+window.naukriAcceptsAnswers = true;
+const wrapper = document.querySelector(".send");
+const boxes = () => [...document.querySelectorAll(".chatbot_Inputs input[type=checkbox]")];
+boxes().forEach((box) =>
+  box.addEventListener("change", () => {
+    if (window.naukriAcceptsAnswers) {
+      wrapper.classList.toggle("disabled", !boxes().some((each) => each.checked));
+    }
+  }));
+document.querySelector(".sendMsg").addEventListener("click", () => {
+  if (wrapper.classList.contains("disabled")) return;
+  window.answers.push(boxes().filter((box) => box.checked).map((box) => box.labels[0].innerText.trim()));
+  const item = document.createElement("div");
+  item.className = "chatbot_ListItem botItem";
+  item.innerHTML = '<div class="botMsg"><span class="msg">Thanks for your answers.</span></div>';
+  document.querySelector(".chatbot_MessageContainer").appendChild(item);
+});
+</script>
+</body></html>

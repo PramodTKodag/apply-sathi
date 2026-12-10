@@ -1,0 +1,25 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<div class="chatbot_Drawer">
+  <div class="chatbot_MessageContainer">
+    <div class="chatbot_ListItem botItem"><div class="botMsg" style="min-height: 20px"><span class="msg"></span></div></div>
+  </div>
+  <div class="chatbot_Inputs">
+    <div class="textArea_input" contenteditable="true"></div>
+    <div id="sendMsg__p1" class="send disabled"><div class="sendMsg">Save</div></div>
+  </div>
+</div>
+<script>
+// Save starts disabled and is enabled only by a typed (keyboard) value, as on the live panel.
+// Clicking Save sends nothing; tests add their own Save handler when they need one.
+// Setting window.naukriAcceptsAnswers = false keeps Save disabled.
+window.naukriAcceptsAnswers = true;
+const field = document.querySelector("[contenteditable]");
+field.addEventListener("keyup", () => {
+  if (window.naukriAcceptsAnswers) {
+    document.querySelector(".send").classList.toggle("disabled", field.innerText.trim() === "");
+  }
+});
+</script>
+</body></html>

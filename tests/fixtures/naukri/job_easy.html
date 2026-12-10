@@ -1,0 +1,118 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<section class="styles_job-desc-container__x1">
+  <div>Build payment APIs in Python and Django. Our product uses OTP login.</div>
+  <div>Role: Backend Developer</div>
+  <div>Employment Type: Full Time, Permanent</div>
+</section>
+<button id="apply-button">Apply</button>
+<div id="result"></div>
+<script>
+// Mirrors the live chat panel: each bot message is appended empty and its text is painted a
+// moment later, earlier messages stay, and the user's answer is echoed at once while the next
+// question (or the closing of the panel) follows NEXT_STEP_DELAY_MS later.
+// Save sits in a wrapper that starts "send disabled". Only a checked radio or a typed (keyboard)
+// text value enables it; clicking the option container does nothing, and Save does nothing while
+// the wrapper is disabled. Setting window.naukriAcceptsAnswers = false keeps Save disabled.
+// After the last answer the panel closes and, unless window.naukriShowsSuccess is false, the
+// success message shows. With window.naukriOpensSavedPage the page navigates to Naukri's
+// confirmation page instead (served at /myapply/saveApply by the test).
+const REVEAL_DELAY_MS = 300;
+const NEXT_STEP_DELAY_MS = 300;
+window.answers = [];
+window.naukriAcceptsAnswers = true;
+window.naukriShowsSuccess = true;
+window.naukriOpensSavedPage = false;
+const questions = [
+  {text: "What is your notice period?", options: ["15 Days or less", "1 Month", "2 Months"]},
+  {text: "Describe your Web3 experience in one line."},
+];
+let index = 0;
+let drawer;
+let messages;
+let inputs;
+
+function addItem(itemClass, messageClass, text) {
+  const item = document.createElement("div");
+  item.className = `chatbot_ListItem ${itemClass}`;
+  item.innerHTML = `<div class="${messageClass}" style="min-height: 20px"><span class="msg"></span></div>`;
+  const message = item.querySelector(".msg");
+  message.textContent = text;
+  messages.appendChild(item);
+  return message;
+}
+
+function showInputs(question) {
+  let html = "";
+  if (question.options) {
+    html += question.options
+      .map((o, n) =>
+        `<div class="ssrc__radio-btn-container" style="width: 400px">` +
+        `<input type="radio" class="ssrc__radio" id="q${index}-o${n}" name="q${index}" value="${o}" style="display: none">` +
+        `<label class="ssrc__label" for="q${index}-o${n}">${o}</label></div>`)
+      .join("");
+  } else {
+    html += '<div class="textArea_input" contenteditable="true"></div>';
+  }
+  html += `<div id="sendMsg__q${index}" class="send disabled"><div class="sendMsg">Save</div></div>`;
+  inputs.innerHTML = html;
+  const wrapper = inputs.querySelector(".send");
+  const accept = (registered) => {
+    if (window.naukriAcceptsAnswers) wrapper.classList.toggle("disabled", !registered);
+  };
+  inputs.querySelectorAll("input[type=radio]").forEach((radio) =>
+    radio.addEventListener("change", () => accept(radio.checked)));
+  const field = inputs.querySelector("[contenteditable]");
+  if (field) field.addEventListener("keyup", () => accept(field.innerText.trim() !== ""));
+  inputs.querySelector(".sendMsg").addEventListener("click", () => {
+    if (!wrapper.classList.contains("disabled")) send();
+  });
+}
+
+function askNextQuestion() {
+  const question = questions[index];
+  const message = addItem("botItem", "botMsg", "");
+  setTimeout(() => {
+    message.textContent = question.text;
+    showInputs(question);
+  }, REVEAL_DELAY_MS);
+}
+
+function send() {
+  const field = inputs.querySelector("[contenteditable]");
+  const checked = inputs.querySelector("input[type=radio]:checked");
+  const answer = field ? field.innerText.trim() : checked.labels[0].innerText.trim();
+  window.answers.push(answer);
+  addItem("userItem", "userMsg", answer);
+  inputs.innerHTML = "";
+  index += 1;
+  setTimeout(() => {
+    if (index < questions.length) {
+      askNextQuestion();
+      return;
+    }
+    if (window.naukriOpensSavedPage) {
+      location.assign("/myapply/saveApply?strJobsarr=[081225000101]&applytype=chatbot");
+      return;
+    }
+    drawer.remove();
+    if (window.naukriShowsSuccess) {
+      document.getElementById("result").textContent =
+        "You have successfully applied to Senior Backend Engineer";
+    }
+  }, NEXT_STEP_DELAY_MS);
+}
+
+document.getElementById("apply-button").addEventListener("click", () => {
+  drawer = document.createElement("div");
+  drawer.className = "chatbot_Drawer";
+  drawer.innerHTML = '<div class="chatbot_MessageContainer"></div><div class="chatbot_Inputs"></div>';
+  document.body.appendChild(drawer);
+  messages = drawer.querySelector(".chatbot_MessageContainer");
+  inputs = drawer.querySelector(".chatbot_Inputs");
+  addItem("botItem", "botMsg", "Thanks for applying.");
+  askNextQuestion();
+});
+</script>
+</body></html>

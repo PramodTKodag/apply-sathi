@@ -1,0 +1,54 @@
+[project]
+name = "apply-sathi"
+version = "0.1.0"
+description = "Supervised job-application assistant with Telegram approvals"
+requires-python = ">=3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "anthropic>=2.18.0",
+    "keyring>=25.7.0",
+    "playwright>=1.65.3",
+    "pydantic>=2.14.4",
+    "pypdf>=7.3.1",
+    "python-telegram-bot>=22.8",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+apply-sathi = "apply_sathi.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.10.11,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+cache-dir = ".uv-cache"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "S", "ASYNC", "RUF"]
+# random is used only for human-like pacing jitter, never for security.
+ignore = ["S311"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108"]

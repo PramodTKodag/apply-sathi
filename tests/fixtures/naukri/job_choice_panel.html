@@ -1,0 +1,36 @@
+<!doctype html>
+<html><body>
+<div class="nI-gNb-drawer">menu</div>
+<div class="chatbot_Drawer">
+  <div class="chatbot_MessageContainer">
+    <div class="chatbot_ListItem botItem"><div class="botMsg"><span class="msg">Available for F2F interview at the office: Yes/No</span></div></div>
+  </div>
+  <div class="chatbot_Inputs">
+    <div class="ssrc__radio-btn-container" style="width: 400px"><input type="radio" class="ssrc__radio" id="f2f-yes" name="f2f" value="Yes" style="display: none"><label class="ssrc__label" for="f2f-yes">Yes</label></div>
+    <div class="ssrc__radio-btn-container" style="width: 400px"><input type="radio" class="ssrc__radio" id="f2f-no" name="f2f" value="No" style="display: none"><label class="ssrc__label" for="f2f-no">No</label></div>
+    <div id="sendMsg__c1" class="send disabled"><div class="sendMsg">Save</div></div>
+  </div>
+</div>
+<script>
+// The live single-choice panel: hidden radio inputs with label[for] labels inside wide option
+// containers. Only a checked radio enables Save; clicking a container's empty area does nothing,
+// and Save does nothing while its wrapper is disabled. Sending adds the next bot message.
+// Setting window.naukriAcceptsAnswers = false keeps Save disabled.
+window.answers = [];
+window.naukriAcceptsAnswers = true;
+const wrapper = document.querySelector(".send");
+document.querySelectorAll("input[type=radio]").forEach((radio) =>
+  radio.addEventListener("change", () => {
+    if (window.naukriAcceptsAnswers) wrapper.classList.toggle("disabled", !radio.checked);
+  }));
+document.querySelector(".sendMsg").addEventListener("click", () => {
+  if (wrapper.classList.contains("disabled")) return;
+  const checked = document.querySelector("input[type=radio]:checked");
+  window.answers.push(checked.labels[0].innerText.trim());
+  const item = document.createElement("div");
+  item.className = "chatbot_ListItem botItem";
+  item.innerHTML = '<div class="botMsg"><span class="msg">Thanks for your answers.</span></div>';
+  document.querySelector(".chatbot_MessageContainer").appendChild(item);
+});
+</script>
+</body></html>

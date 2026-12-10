@@ -1,0 +1,62 @@
+portals:
+  naukri:
+    enabled: true
+    # Paste Naukri search result URLs with your filters applied, but without a salary filter
+    # (no ctcFilter in the URL): the bot adds it from filters.salary_lpa.
+    search_urls: []
+    daily_apply_cap: 15              # per-portal cap, inside limits.daily_apply_cap
+    max_result_pages_per_search: 3
+
+role_tracks:                         # lower priority number = preferred
+  - name: Senior backend engineer
+    priority: 1
+    description: Senior backend engineer building APIs and services
+  - name: Full-stack engineer
+    priority: 2
+    description: Full-stack engineer with a strong backend focus
+
+filters:
+  min_seniority: senior              # senior | mid | any
+  employment_types: [full_time]      # full_time | contract | internship
+  salary_lpa:                        # salary range in LPA; both numbers required, min < max
+    min: 15                          # skip jobs whose listed salary tops out below this
+    max: 50                          # only narrows the Naukri search; never skips a job
+  senior_min_years: 6                # untitled roles count as senior when minimum experience >= this
+  exclude_companies: []
+
+claude:
+  backend: claude_code               # claude_code (your Claude subscription) | anthropic_api (API key)
+  first_pass_model: claude-haiku-5-5
+  shortlist_model: claude-sonnet-5-5
+  answer_model: claude-sonnet-5-5
+  timeout_seconds: 120
+  max_calls_per_day: 300
+  claude_code:
+    cli_path: claude
+
+scoring:
+  shortlist_min_first_pass: 55
+  apply_threshold: 70
+
+answering:
+  reply_timeout_minutes: 10
+  confirm_claude_answers: true       # Claude's suggested answers wait for your tap on Telegram
+
+schedule:
+  timezone: Asia/Kolkata
+  search_times: ["10:00", "16:00"]   # keep the quotes
+  active_hours: ["09:30", "19:00"]
+  digest_time: "19:00"
+
+limits:
+  daily_apply_cap: 15
+  gap_seconds: [60, 120]
+  approval_expiry_hours: 48
+
+behaviour:
+  approval_mode: every_apply         # every_apply | auto_when_confident
+  on_block: pause                    # pause | retry_next_schedule
+
+browser:
+  channel: chrome                    # chrome (installed Google Chrome) | chromium (bundled)
+  profile_dir: data/browser-profile

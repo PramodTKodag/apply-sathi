@@ -1,0 +1,30 @@
+# Personal data — never commit
+*.pdf
+*.docx
+config/profile.yaml
+config/search.yaml
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.egg-info/
+
+# macOS
+.DS_Store
+
+# Local agent scratch
+.superpowers/
+
+# Playwright / tooling
+.playwright/
+.playwright-browsers/
+.uv-cache/
+
+# Secrets
+.env
+.env.*
