@@ -8,6 +8,8 @@ import pytest
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
     ConfigError,
+    EducationEntry,
+    EducationScore,
     dry_run_problems,
     format_number,
     load_config,
@@ -209,3 +211,188 @@ def test_playwright_browsers_dir_is_project_local() -> None:
     assert PLAYWRIGHT_BROWSERS_DIRNAME.startswith(".")
     gitignore_lines = (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert f"{PLAYWRIGHT_BROWSERS_DIRNAME}/" in gitignore_lines
+
+
+GRADUATION_ENTRY: dict[str, Any] = {
+    "level": "graduation",
+    "degree": "B.Tech",
+    "stream": "Computer Science",
+    "passing_year": 2026,
+    "score": {"value": 8.25, "scale": "cgpa_10"},
+    "percentage": 77.5,
+}
+
+
+def fresher_profile(data: dict[str, Any]) -> None:
+    ready_profile(data)
+    data["facts"].update(
+        {
+            "work_status": "fresher",
+            "total_experience_years": 0,
+            "current_ctc_lpa": 0,
+            "active_backlogs": 0,
+            "education": [
+                GRADUATION_ENTRY,
+                {
+                    "level": "class_12",
+                    "passing_year": 2022,
+                    "score": {"value": 88.4, "scale": "percent"},
+                },
+            ],
+        }
+    )
+
+
+def ready_root(make_project: Callable[..., Path], mutate: Callable[[dict[str, Any]], None]) -> Path:
+    root = make_project(mutate, ready_search)
+    (root / "Resume.pdf").write_bytes(b"%PDF-1.4")
+    return root
+
+
+def test_work_status_defaults_to_experienced_without_education(
+    make_project: Callable[..., Path],
+) -> None:
+    facts = load_config(make_project()).profile.facts
+    assert facts.work_status == "experienced"
+    assert facts.education == []
+    assert facts.active_backlogs is None
+    assert facts.education_gap_years is None
+
+
+def test_ready_fresher_has_no_problems(make_project: Callable[..., Path]) -> None:
+    config = load_config(ready_root(make_project, fresher_profile))
+    assert config.profile.facts.current_ctc_lpa == 0
+    assert run_readiness_problems(config) == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"education": []}, "facts.education needs a graduation entry"),
+        (
+            {
+                "education": [
+                    {key: value for key, value in GRADUATION_ENTRY.items() if key != "stream"}
+                ]
+            },
+            "facts.education graduation entry needs a stream",
+        ),
+        ({"active_backlogs": None}, "facts.active_backlogs is empty"),
+        ({"current_ctc_lpa": 3}, "facts.current_ctc_lpa must be 0 for a fresher"),
+        ({"current_ctc_lpa": None}, "facts.current_ctc_lpa is empty"),
+        ({"expected_ctc_lpa": None}, "facts.expected_ctc_lpa is empty"),
+    ],
+)
+def test_fresher_readiness_names_each_gap(
+    make_project: Callable[..., Path], changes: dict[str, Any], problem: str
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        fresher_profile(data)
+        data["facts"].update(changes)
+
+    problems = run_readiness_problems(load_config(ready_root(make_project, mutate)))
+    assert problems == [f"profile.yaml: {problem}"]
+
+
+def test_zero_current_ctc_is_only_for_freshers(make_project: Callable[..., Path]) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        ready_profile(data)
+        data["facts"]["current_ctc_lpa"] = 0
+
+    with pytest.raises(
+        ConfigError, match="current_ctc_lpa can be 0 only when work_status is fresher"
+    ):
+        load_config(make_project(mutate))
+
+
+def test_negative_current_ctc_is_rejected_for_a_fresher_too(
+    make_project: Callable[..., Path],
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        fresher_profile(data)
+        data["facts"]["current_ctc_lpa"] = -1
+
+    with pytest.raises(ConfigError, match="greater than or equal to 0"):
+        load_config(make_project(mutate))
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        (
+            [GRADUATION_ENTRY | {"score": {"value": 4.2, "scale": "cgpa_4"}}],
+            "above the cgpa_4 maximum of 4",
+        ),
+        (
+            [GRADUATION_ENTRY | {"score": {"value": 101, "scale": "percent"}}],
+            "above the percent maximum of 100",
+        ),
+        (
+            [GRADUATION_ENTRY | {"score": {"value": -1, "scale": "percent"}}],
+            "greater than or equal to 0",
+        ),
+        ([GRADUATION_ENTRY | {"score": {"value": 8, "scale": "cgpa_5"}}], "Input should be"),
+        ([GRADUATION_ENTRY | {"degree": None}], "degree is required for graduation"),
+        ([GRADUATION_ENTRY | {"level": "phd"}], "Input should be"),
+        ([GRADUATION_ENTRY | {"passing_year": 1975}], "greater than or equal to 1980"),
+        ([GRADUATION_ENTRY | {"passing_year": 2101}], "less than or equal to 2100"),
+        ([GRADUATION_ENTRY | {"percentage": 120}], "less than or equal to 100"),
+        ([GRADUATION_ENTRY, GRADUATION_ENTRY], "duplicate education level: graduation"),
+    ],
+)
+def test_education_entries_are_validated(
+    make_project: Callable[..., Path], entries: list[dict[str, Any]], message: str
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["facts"]["education"] = entries
+
+    with pytest.raises(ConfigError, match=message):
+        load_config(make_project(mutate))
+
+
+def test_school_levels_need_no_degree(make_project: Callable[..., Path]) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["facts"]["education"] = [
+            {"level": "class_10", "passing_year": 2020, "score": {"value": 91, "scale": "percent"}}
+        ]
+
+    facts = load_config(make_project(mutate)).profile.facts
+    entry = facts.education_entry("class_10")
+    assert entry is not None
+    assert entry.degree is None
+    assert facts.education_entry("graduation") is None
+
+
+def test_score_on_never_converts_between_scales() -> None:
+    entry = EducationEntry(
+        level="graduation",
+        degree="B.Tech",
+        passing_year=2026,
+        score=EducationScore(value=8.25, scale="cgpa_10"),
+        percentage=77.5,
+    )
+    assert entry.score_on("cgpa_10") == 8.25
+    assert entry.score_on("percent") == 77.5
+    assert entry.score_on("cgpa_4") is None
+    assert entry.model_copy(update={"percentage": None}).score_on("percent") is None
+
+
+def test_fresher_facts_sent_to_claude_include_education_and_status(
+    make_project: Callable[..., Path],
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        fresher_profile(data)
+        data["facts"]["education_gap_years"] = 1
+        data["never_disclose"] = ["current_ctc_lpa"]
+
+    disclosable = load_config(make_project(mutate)).profile.disclosable_facts()
+    assert disclosable["work_status"] == "fresher"
+    assert disclosable["active_backlogs"] == 0
+    assert disclosable["education_gap_years"] == 1
+    assert disclosable["education"][0]["score"] == {"value": 8.25, "scale": "cgpa_10"}
+    assert "current_ctc_lpa" not in disclosable
+
+
+def test_empty_education_is_not_sent_to_claude(make_project: Callable[..., Path]) -> None:
+    disclosable = load_config(make_project()).profile.disclosable_facts()
+    assert "education" not in disclosable
