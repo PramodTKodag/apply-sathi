@@ -125,20 +125,27 @@ def _terminal_run_problem(repo_root: Path) -> str | None:
     return f"apply-sathi is running in a terminal for {holder}. Stop it (Ctrl-C) first."
 
 
-def install_launch_agent(repo_root: Path, config: AppConfig, secrets: SecretStore) -> int:
-    """(Re)install the launchd service for `config`'s profile; launchctl stops the old one first."""
+def _refuse_unless_ready(
+    repo_root: Path, config: AppConfig, secrets: SecretStore, heading: str
+) -> int | None:
+    """Print why `config`'s profile cannot run as the service yet; None when it can."""
     store = open_store(config)
     try:
         problems = startup_problems(config, secrets, store, dry_run=False)
     finally:
         store.close()
     if problems:
-        print("Finish setup first:\n" + "\n".join(f"- {p}" for p in problems), file=sys.stderr)
+        print(heading + "\n" + "\n".join(f"- {p}" for p in problems), file=sys.stderr)
         return EX_CONFIG
     terminal_run = _terminal_run_problem(repo_root)
     if terminal_run is not None:
         print(terminal_run, file=sys.stderr)
         return EX_CONFIG
+    return None
+
+
+def _write_and_start_service(repo_root: Path, config: AppConfig) -> int:
+    """Render the plist and bootstrap it; launchctl stops the old service first."""
     log_dir = config.data_dir / "logs"
     ensure_private_dir(log_dir)  # launchd fails to start the job if its log folder is missing
     path = plist_path(Path.home())
@@ -166,6 +173,14 @@ def install_launch_agent(repo_root: Path, config: AppConfig, secrets: SecretStor
     return EX_OK
 
 
+def install_launch_agent(repo_root: Path, config: AppConfig, secrets: SecretStore) -> int:
+    """(Re)install the launchd service for `config`'s profile."""
+    refusal = _refuse_unless_ready(repo_root, config, secrets, "Finish setup first:")
+    if refusal is not None:
+        return refusal
+    return _write_and_start_service(repo_root, config)
+
+
 def profile_use(
     repo_root: Path,
     target_id: str,
@@ -187,22 +202,11 @@ def profile_use(
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG
-    secrets = secrets_factory(target_id)
-    store = open_store(config)
-    try:
-        problems = startup_problems(config, secrets, store, dry_run=False)
-    finally:
-        store.close()
-    if problems:
-        print(
-            f"{target_id} is not ready:\n" + "\n".join(f"- {p}" for p in problems),
-            file=sys.stderr,
-        )
-        return EX_CONFIG
-    terminal_run = _terminal_run_problem(repo_root)
-    if terminal_run is not None:
-        print(terminal_run, file=sys.stderr)
-        return EX_CONFIG
+    refusal = _refuse_unless_ready(
+        repo_root, config, secrets_factory(target_id), f"{target_id} is not ready:"
+    )
+    if refusal is not None:
+        return refusal
     if current is not None and current in list_profile_ids(repo_root):
         _print_queue_left_behind(repo_root, current)
         if ask(f"Switch from {current} to {target_id}? [y/N] ").strip().lower() not in {"y", "yes"}:
@@ -211,10 +215,17 @@ def profile_use(
     write_active(repo_root, target_id)
     logger.info("active profile is now %s", target_id)
     print(f"Active profile: {target_id}")
-    if plist_path(Path.home()).exists():
-        return install_launch_agent(repo_root, config, secrets)
-    print("Start it with `apply-sathi run`, or `apply-sathi install-service` to run at login.")
-    return EX_OK
+    if not plist_path(Path.home()).exists():
+        print("Start it with `apply-sathi run`, or `apply-sathi install-service` to run at login.")
+        return EX_OK
+    code = _write_and_start_service(repo_root, config)
+    if code != EX_OK:
+        print(
+            f"The active profile is now {target_id}, but the service is not running. "
+            "Run `apply-sathi install-service` to start it.",
+            file=sys.stderr,
+        )
+    return code
 
 
 def _print_queue_left_behind(repo_root: Path, profile_id: str) -> None:

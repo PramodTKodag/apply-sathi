@@ -2,6 +2,7 @@
 
 import plistlib
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -211,7 +212,7 @@ def test_use_refuses_while_a_terminal_run_holds_the_lock(
         code = profile_use(
             repo_root,
             "beta",
-            ask=lambda prompt: "y",
+            ask=lambda prompt: pytest.fail("asked before refusing"),
             secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
         )
     assert code == 78
@@ -239,8 +240,38 @@ def test_use_restarts_an_installed_service_for_the_new_profile(
         )
 
     assert code == 0
+    assert read_active(repo_root) == "beta"
     args = plistlib.loads(installed["plist"])["ProgramArguments"]
     assert args[-2:] == ["--profile", "beta"]
+
+
+def test_use_says_how_to_recover_when_the_service_cannot_be_restarted(
+    two_ready_profiles: MemoryKeyring,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plist = plist_path(repo_root / "home")
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"old")
+
+    def failing_install(data: bytes, path: Path) -> None:
+        raise subprocess.CalledProcessError(5, ["launchctl"])
+
+    monkeypatch.setattr(profile_commands, "install", failing_install)
+
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: "y",
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+
+    assert code == 1
+    assert read_active(repo_root) == "beta"
+    err = capsys.readouterr().err
+    assert "active profile is now beta, but the service is not running" in err
+    assert "apply-sathi install-service" in err
 
 
 def test_use_of_the_active_profile_is_a_no_op(
