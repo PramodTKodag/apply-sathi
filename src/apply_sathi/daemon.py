@@ -270,6 +270,8 @@ class Daemon:
                 experience_text=card.experience_text,
                 salary_text=card.salary_text,
                 employment_text="",
+                description="",
+                total_experience_years=self._config.profile.facts.total_experience_years,
                 filters=filters,
             )
             if not early.passed:
@@ -312,6 +314,8 @@ class Daemon:
             experience_text=card.experience_text,
             salary_text=card.salary_text,
             employment_text=detail.employment_text,
+            description=detail.description,
+            total_experience_years=self._config.profile.facts.total_experience_years,
             filters=self._config.search.filters,
         )
         if not decision.passed:

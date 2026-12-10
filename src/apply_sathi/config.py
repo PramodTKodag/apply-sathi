@@ -232,6 +232,10 @@ class RoleTrack(_Strict):
     description: str = Field(min_length=1)
 
 
+# The max_experience_gap_years value that turns the gap filter off.
+EXPERIENCE_GAP_DISABLED = -1
+
+
 class Filters(_Strict):
     min_seniority: Literal["senior", "mid", "any"] = "senior"
     employment_types: list[Literal["full_time", "contract", "internship"]] = Field(
@@ -239,7 +243,16 @@ class Filters(_Strict):
     )
     salary_lpa: SalaryRange
     senior_min_years: float = Field(default=6, ge=0)
+    # Skip a job whose minimum experience is above your years plus this many.
+    max_experience_gap_years: float = 1
     exclude_companies: list[str] = Field(default_factory=list)
+
+    @field_validator("max_experience_gap_years")
+    @classmethod
+    def _gap_is_off_or_non_negative(cls, value: float) -> float:
+        if value < 0 and value != EXPERIENCE_GAP_DISABLED:
+            raise ValueError("use -1 to turn the filter off, or 0 or more years")
+        return value
 
 
 class ClaudeCodeConfig(_Strict):

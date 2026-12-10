@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from apply_sathi.config import Filters, format_number
+from apply_sathi.config import EXPERIENCE_GAP_DISABLED, Filters, format_number
 
 _NUMBER = r"(\d+(?:\.\d+)?)"
 # Hyphen, en dash (U+2013), em dash (U+2014), or the word "to".
@@ -30,6 +30,21 @@ _CONTRACT_TITLE = re.compile(
     r"\b(?:contractual|freelance|c2h)\b|\bcontract\s+(?:role|position|basis|job)\b", re.I
 )
 _CRORE_UNITS = ("cr", "crore", "crores")
+# Under this many years, titles such as Senior, Lead or Manager are skipped whatever the range.
+EARLY_CAREER_YEARS = 2
+FEE_SKIP_REASON = "asks for a fee"
+# A sentence ends at ., ! or ? before whitespace (but not the dot of "Rs."), or at a line break.
+_SENTENCE_END = re.compile(r"(?<!\brs)[.!?]+(?=\s|$)|\n", re.I)
+# An explicit fee demand: a fee word with fee/charge, a deposit, or "pay <money> ... to apply".
+_FEE_REQUEST = re.compile(
+    r"\b(?:registration|training|joining|processing|kit|interview\s+slot)\s+(?:fees?|charges?)\b"
+    r"|\b(?:security|refundable)\s+deposit\b"
+    r"|\bpay(?:ing)?\s+(?:\w+\s+){0,3}?"
+    r"(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹|\ba\s+fee\b|\ban\s+amount\b|\bamount\b|\bmoney\b)"
+    r".{0,60}?\bto\s+(?:apply|interview|join)\b",
+    re.I,
+)
+_NEGATION = re.compile(r"\b(?:no|not|never|without|zero|nil)\b|\bfree\s+of\s+cost\b", re.I)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +121,15 @@ def is_excluded_company(company: str, excluded: list[str]) -> bool:
     )
 
 
+def asks_for_fee(text: str) -> bool:
+    """True when a sentence demands a fee with no negation before the demand in that sentence."""
+    return any(
+        not _NEGATION.search(sentence[: match.start()])
+        for sentence in _SENTENCE_END.split(text)
+        for match in _FEE_REQUEST.finditer(sentence)
+    )
+
+
 def apply_filters(
     *,
     title: str,
@@ -113,13 +137,29 @@ def apply_filters(
     experience_text: str,
     salary_text: str,
     employment_text: str,
+    description: str,
+    total_experience_years: float,
     filters: Filters,
 ) -> FilterDecision:
     if is_excluded_company(company, filters.exclude_companies):
         return FilterDecision(False, "excluded company")
+    if asks_for_fee(description):
+        return FilterDecision(False, FEE_SKIP_REASON)
     experience = parse_experience_years(experience_text)
     if not meets_seniority(title, experience, filters.min_seniority, filters.senior_min_years):
         return FilterDecision(False, f"below {filters.min_seniority} seniority")
+    years = format_number(total_experience_years)
+    if total_experience_years < EARLY_CAREER_YEARS and _SENIOR_TITLE.search(title):
+        return FilterDecision(False, f"senior title (you have {years} years)")
+    gap = filters.max_experience_gap_years
+    if (
+        gap != EXPERIENCE_GAP_DISABLED
+        and experience is not None
+        and experience[0] > total_experience_years + gap
+    ):
+        return FilterDecision(
+            False, f"asks {format_number(experience[0])}+ years (you have {years})"
+        )
     kind = employment_type(title, employment_text)
     if kind not in filters.employment_types:
         return FilterDecision(False, f"employment type {kind}")

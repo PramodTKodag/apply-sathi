@@ -2,7 +2,7 @@ import asyncio
 import logging
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -66,10 +66,15 @@ def card(job_id: str, title: str = "Senior Backend Engineer") -> JobCard:
     )
 
 
-def detail(job_card: JobCard, apply_type: ApplyType = ApplyType.EASY) -> JobDetail:
+def detail(
+    job_card: JobCard,
+    apply_type: ApplyType = ApplyType.EASY,
+    *,
+    description: str = "Build Python APIs.",
+) -> JobDetail:
     return JobDetail(
         card=job_card,
-        description="Build Python APIs.",
+        description=description,
         employment_text="Full Time, Permanent",
         apply_type=apply_type,
     )
@@ -337,6 +342,33 @@ def statuses(store: Store) -> dict[str, JobStatus]:
 
 
 # ---- search and scoring ----------------------------------------------------------------------
+
+
+async def test_a_job_asking_for_a_fee_is_skipped_before_claude(app_config: AppConfig) -> None:
+    job_card = card("1")
+    description = "Pay a registration fee of Rs 499 before the interview."
+    portal = FakePortal(cards=[job_card], details={"1": detail(job_card, description=description)})
+    h = harness(app_config, portal)
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.SKIPPED_FILTERED}
+    assert h.store.get_job(1).status_reason == "asks for a fee"
+    assert h.claude.requests == []
+
+
+async def test_a_job_asking_far_more_experience_is_skipped_from_its_card(
+    app_config: AppConfig,
+) -> None:
+    far = replace(card("1"), experience_text="9-14 Yrs")
+    portal = FakePortal(cards=[far], details={"1": detail(far)})
+    h = harness(app_config, portal)
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.SKIPPED_FILTERED}
+    assert h.store.get_job(1).status_reason == "asks 9+ years (you have 5)"
+    assert portal.opened == []
 
 
 async def test_search_opens_the_url_with_the_salary_range(app_config: AppConfig) -> None:

@@ -28,6 +28,7 @@ def test_examples_load_with_design_defaults(make_project: Callable[..., Path]) -
     assert config.search.schedule.tz.key == "Asia/Kolkata"
     assert config.search.answering.confirm_claude_answers is True
     assert list(config.enabled_portals()) == ["naukri"]
+    assert config.search.filters.max_experience_gap_years == 1
 
 
 def test_bad_value_names_the_field(make_project: Callable[..., Path]) -> None:

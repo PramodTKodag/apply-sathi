@@ -1,8 +1,10 @@
 import pytest
+from pydantic import ValidationError
 
 from apply_sathi.config import Filters
 from apply_sathi.filtering import (
     apply_filters,
+    asks_for_fee,
     employment_type,
     is_excluded_company,
     meets_seniority,
@@ -84,17 +86,25 @@ def test_excluded_company_matches_whole_words() -> None:
     assert not is_excluded_company("Acme", ["  "])
 
 
-def decide(**overrides: str) -> tuple[bool, str]:
+def decide(
+    *, years: float = 8, gap: float = 1, seniority: str = "senior", **overrides: str
+) -> tuple[bool, str]:
     values = {
         "title": "Senior Backend Engineer",
         "company": "Acme Corp",
         "experience_text": "6-10 Yrs",
         "salary_text": "20-30 Lacs P.A.",
         "employment_text": "Full Time, Permanent",
+        "description": "Build Python APIs for payments.",
     }
     values.update(overrides)
-    filters = Filters(exclude_companies=["Zentrix"], salary_lpa=SalaryRange(min=25, max=50))
-    decision = apply_filters(filters=filters, **values)
+    filters = Filters(
+        min_seniority=seniority,
+        exclude_companies=["Zentrix"],
+        salary_lpa=SalaryRange(min=25, max=50),
+        max_experience_gap_years=gap,
+    )
+    decision = apply_filters(filters=filters, total_experience_years=years, **values)
     return decision.passed, decision.reason
 
 
@@ -121,3 +131,119 @@ def test_apply_filters_never_skips_a_salary_above_the_max() -> None:
 )
 def test_apply_filters_rejects(overrides: dict[str, str], reason: str) -> None:
     assert decide(**overrides) == (False, reason)
+
+
+@pytest.mark.parametrize(
+    ("years", "gap", "experience", "expected"),
+    [
+        (5, 1, "6-10 Yrs", (True, "")),
+        (5, 1, "7-10 Yrs", (False, "asks 7+ years (you have 5)")),
+        (0, 1, "2-5 Yrs", (False, "asks 2+ years (you have 0)")),
+        (0, 1, "0-1 Yrs", (True, "")),
+        (0, 1, "Fresher", (True, "")),
+        (1.5, 1, "3-5 Yrs", (False, "asks 3+ years (you have 1.5)")),
+        (5, 0, "5.5-8 Yrs", (False, "asks 5.5+ years (you have 5)")),
+        (5, -1, "15-20 Yrs", (True, "")),
+    ],
+)
+def test_experience_gap_filter(
+    years: float, gap: float, experience: str, expected: tuple[bool, str]
+) -> None:
+    assert (
+        decide(
+            years=years,
+            gap=gap,
+            seniority="any",
+            title="Backend Engineer",
+            experience_text=experience,
+        )
+        == expected
+    )
+
+
+def test_gap_filter_defaults_to_one_year() -> None:
+    assert Filters(salary_lpa=SalaryRange(min=25, max=50)).max_experience_gap_years == 1
+
+
+@pytest.mark.parametrize("gap", [-0.5, -2])
+def test_gap_filter_rejects_negatives_other_than_minus_one(gap: float) -> None:
+    with pytest.raises(ValidationError, match="use -1 to turn the filter off"):
+        Filters(salary_lpa=SalaryRange(min=25, max=50), max_experience_gap_years=gap)
+
+
+@pytest.mark.parametrize(
+    ("years", "title", "expected"),
+    [
+        (1.5, "Senior Software Engineer", (False, "senior title (you have 1.5 years)")),
+        (0, "Tech Lead", (False, "senior title (you have 0 years)")),
+        (0, "Engineering Manager", (False, "senior title (you have 0 years)")),
+        (0, "Solutions Architect", (False, "senior title (you have 0 years)")),
+        (2, "Senior Software Engineer", (True, "")),
+        (0, "Software Engineer", (True, "")),
+    ],
+)
+def test_early_career_users_skip_senior_titles(
+    years: float, title: str, expected: tuple[bool, str]
+) -> None:
+    assert decide(years=years, seniority="any", title=title, experience_text="0-2 Yrs") == expected
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "A registration fee of Rs 499 is payable.",
+        "Training charges apply for the first month.",
+        "Training charges apply after selection.",
+        "Refundable deposit of Rs 10,000 at joining.",
+        "Security deposit required.",
+        "A refundable security deposit of 5000 is required.",
+        "Joining fee: Rs 2000",
+        "Interview slot fee of Rs 300",
+        "Kit charges are deducted from the first salary.",
+        "Pay a registration fee of Rs 2000.",
+        "You must pay Rs 1500 to apply.",
+        "Candidates must pay Rs 500 to apply.",
+        "Candidates must pay Rs. 500 to apply.",
+        "Pay an amount of 999 to interview with our client.",
+        "Pay Rs 999 to interview with our client.",
+        "Great team. Pay Rs 300 to join.",
+    ],
+)
+def test_jobs_asking_for_a_fee_are_skipped(description: str) -> None:
+    assert asks_for_fee(description)
+    assert decide(description=description) == (False, "asks for a fee")
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "No registration fee is charged.",
+        "We never charge any registration fee.",
+        "There is no training fee or security deposit.",
+        "Hiring without any joining fee.",
+        "Zero registration charges.",
+        "Experience processing payment transactions.",
+        "Build security payment flows.",
+        "Build payment processing systems.",
+        "Experience with processing payments at scale.",
+        "Competitive pay and a chance to join our team.",
+        "Competitive pay. Apply to join our team.",
+        "Training deposit reconciliation for finance ops.",
+        "Joining bonus for early joiners.",
+        "",
+    ],
+)
+def test_ordinary_descriptions_are_not_fee_requests(description: str) -> None:
+    assert not asks_for_fee(description)
+    assert decide(description=description) == (True, "")
+
+
+def test_a_negation_in_an_earlier_sentence_does_not_excuse_a_fee() -> None:
+    assert asks_for_fee("No experience needed. Registration fee of Rs 500 applies.")
+
+
+def test_an_excluded_company_is_reported_before_a_fee() -> None:
+    assert decide(company="Zentrix Labs", description="Registration fee applies.") == (
+        False,
+        "excluded company",
+    )
