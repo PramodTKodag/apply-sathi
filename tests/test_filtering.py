@@ -222,6 +222,17 @@ def test_jobs_asking_for_a_fee_are_skipped(description: str) -> None:
         "There is no training fee or security deposit.",
         "Hiring without any joining fee.",
         "Zero registration charges.",
+        "We don't charge any registration fee.",
+        "We don\u2019t charge any registration fee.",
+        "Company doesn't require any registration fee.",
+        "We won't ask for a security deposit.",
+        "Registration fee isn't charged.",
+        "Registration fee is not required.",
+        "Registration fee waived.",
+        "Registration fee is waived for all candidates.",
+        "Training is free of cost; no joining charges.",
+        "Hiring: pay up to Rs 20 LPA, apply to join our team.",
+        "Competitive pay and bonus amount for those who want to join us.",
         "Experience processing payment transactions.",
         "Build security payment flows.",
         "Build payment processing systems.",
@@ -240,6 +251,11 @@ def test_ordinary_descriptions_are_not_fee_requests(description: str) -> None:
 
 def test_a_negation_in_an_earlier_sentence_does_not_excuse_a_fee() -> None:
     assert asks_for_fee("No experience needed. Registration fee of Rs 500 applies.")
+
+
+def test_a_negation_anywhere_in_the_sentence_suppresses_the_match() -> None:
+    # Documented fail-open: Claude's fee_requested check is the backstop for this wording.
+    assert not asks_for_fee("No experience needed, pay Rs 500 to apply.")
 
 
 def test_an_excluded_company_is_reported_before_a_fee() -> None:

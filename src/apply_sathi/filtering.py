@@ -36,15 +36,19 @@ FEE_SKIP_REASON = "asks for a fee"
 # A sentence ends at ., ! or ? before whitespace (but not the dot of "Rs."), or at a line break.
 _SENTENCE_END = re.compile(r"(?<!\brs)[.!?]+(?=\s|$)|\n", re.I)
 # An explicit fee demand: a fee word with fee/charge, a deposit, or "pay <money> ... to apply".
+# The money word must follow "pay" directly, allowing one "a", "an" or "the" between.
 _FEE_REQUEST = re.compile(
     r"\b(?:registration|training|joining|processing|kit|interview\s+slot)\s+(?:fees?|charges?)\b"
     r"|\b(?:security|refundable)\s+deposit\b"
-    r"|\bpay(?:ing)?\s+(?:\w+\s+){0,3}?"
-    r"(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹|\ba\s+fee\b|\ban\s+amount\b|\bamount\b|\bmoney\b)"
+    r"|\bpay(?:ing)?\s+(?:(?:an?|the)\s+)?"
+    r"(?:(?<![a-z])(?:rs\.?|inr)(?![a-z])|₹|\bfee\b|\bamount\b|\bmoney\b)"
     r".{0,60}?\bto\s+(?:apply|interview|join)\b",
     re.I,
 )
-_NEGATION = re.compile(r"\b(?:no|not|never|without|zero|nil)\b|\bfree\s+of\s+cost\b", re.I)
+# "free" also covers "free of cost"; the second branch matches n't contractions (straight or curly).
+_NEGATION = re.compile(
+    r"\b(?:no|not|never|without|zero|nil|waived|free)\b|\b\w+n['\u2019]t\b", re.I
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,11 +126,15 @@ def is_excluded_company(company: str, excluded: list[str]) -> bool:
 
 
 def asks_for_fee(text: str) -> bool:
-    """True when a sentence demands a fee with no negation before the demand in that sentence."""
+    """True when a sentence demands a fee and contains no negation word.
+
+    A negation anywhere in the sentence, before or after the demand, suppresses the match, so
+    "No experience needed, pay Rs 500 to apply." is not caught here. That is a deliberate
+    fail-open: Claude's fee_requested check (added in a later task) is the backstop.
+    """
     return any(
-        not _NEGATION.search(sentence[: match.start()])
+        _FEE_REQUEST.search(sentence) and not _NEGATION.search(sentence)
         for sentence in _SENTENCE_END.split(text)
-        for match in _FEE_REQUEST.finditer(sentence)
     )
 
 
