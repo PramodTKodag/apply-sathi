@@ -41,10 +41,16 @@ def test_parse_experience(text: str, expected: tuple[float, float] | None) -> No
         ("25\u201340 Lacs PA", (25.0, 40.0)),
         ("1 Cr - 1.5 Cr", (100.0, 150.0)),
         ("Not disclosed", None),
+        ("15,000/month", (1.8, 1.8)),
+        ("15,000 per month", (1.8, 1.8)),
+        ("10,000-15,000/month", (1.2, 1.8)),
+        ("70,000-90,000 PA", (0.7, 0.9)),
+        ("3,00,000 - 4,50,000 P.A.", (3.0, 4.5)),
+        ("15,000", None),
     ],
 )
 def test_parse_salary(text: str, expected: tuple[float, float] | None) -> None:
-    assert parse_salary_lpa(text) == expected
+    assert parse_salary_lpa(text) == (None if expected is None else pytest.approx(expected))
 
 
 @pytest.mark.parametrize(
@@ -55,6 +61,10 @@ def test_parse_salary(text: str, expected: tuple[float, float] | None) -> None:
         ("Python Intern", "", "internship"),
         ("Engineer", "Full Time, Temporary/Contractual", "contract"),
         ("Engineer", "Full Time, Permanent", "full_time"),
+        ("Data Analyst Intern", "Full Time, Permanent", "internship"),
+        ("Python / Django Trainee (Intern)", "Full Time, Permanent", "internship"),
+        ("Software Development Internship", "Full Time, Permanent", "internship"),
+        ("Internal Auditor", "Full Time, Permanent", "full_time"),
     ],
 )
 def test_employment_type(title: str, employment_text: str, expected: str) -> None:
@@ -307,3 +317,61 @@ def test_an_excluded_company_is_reported_before_a_fee() -> None:
 )
 def test_mentions_negation(text: str, expected: bool) -> None:
     assert mentions_negation(text) is expected
+
+
+def internship_decision(
+    salary_text: str,
+    *,
+    title: str = "Data Analyst Intern",
+    stipend_floor: int | None = 10000,
+) -> tuple[bool, str]:
+    filters = Filters(
+        min_seniority="any",
+        employment_types=["full_time", "internship"],
+        salary_lpa=SalaryRange(min=1.8, max=6),
+        internship_stipend_min_per_month=stipend_floor,
+    )
+    decision = apply_filters(
+        title=title,
+        company="Acme Corp",
+        experience_text="",
+        salary_text=salary_text,
+        employment_text="Full Time, Permanent",
+        description="Analyse sales data in Excel and SQL.",
+        total_experience_years=0,
+        filters=filters,
+    )
+    return decision.passed, decision.reason
+
+
+@pytest.mark.parametrize(
+    ("salary_text", "expected"),
+    [
+        ("12,000/month", (True, "")),
+        ("10,000/month", (True, "")),
+        ("6,000/month", (False, "stipend below ₹10,000/month")),
+        ("Not disclosed", (True, "")),
+    ],
+)
+def test_internship_uses_the_stipend_floor(salary_text: str, expected: tuple[bool, str]) -> None:
+    assert internship_decision(salary_text) == expected
+
+
+def test_internship_falls_back_to_the_salary_floor_without_a_stipend_floor() -> None:
+    assert internship_decision("12,000/month", stipend_floor=None) == (
+        False,
+        "salary below 1.8 LPA",
+    )
+
+
+def test_stipend_floor_does_not_apply_to_full_time_jobs() -> None:
+    assert internship_decision("1-1.5 Lacs P.A.", title="Data Analyst") == (
+        False,
+        "salary below 1.8 LPA",
+    )
+
+
+@pytest.mark.parametrize("floor", [0, -5000])
+def test_stipend_floor_must_be_positive(floor: int) -> None:
+    with pytest.raises(ValidationError):
+        Filters(salary_lpa=SalaryRange(min=1.8, max=6), internship_stipend_min_per_month=floor)

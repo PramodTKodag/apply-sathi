@@ -25,6 +25,17 @@ _SALARY_RANGE = re.compile(
     re.I,
 )
 _SALARY = re.compile(rf"(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>{_LPA_UNIT})\b", re.I)
+# Whole rupees, with Western or Indian digit grouping: "15,000", "3,00,000".
+_RUPEES = r"\d[\d,]*"
+_PER_MONTH = r"(?:/\s*month|per\s+month|a\s+month)"
+_PER_YEAR = r"(?:p\.?\s?a\.?|per\s+annum|a\s+year|/\s*year)(?![a-z])"
+_RUPEE_SALARY = re.compile(
+    rf"(?P<low>{_RUPEES})\s*(?:{_RANGE_SEPARATOR}\s*(?P<high>{_RUPEES})\s*)?"
+    rf"(?:(?P<month>{_PER_MONTH})|{_PER_YEAR})",
+    re.I,
+)
+_RUPEES_PER_LAKH = 100_000
+_MONTHS_PER_YEAR = 12
 _SENIOR_TITLE = re.compile(
     r"\b(?:senior|sr|lead|principal|staff|architect|head|manager|director|vp)\b", re.I
 )
@@ -93,7 +104,17 @@ def _lpa_multiplier(unit: str) -> float:
     return 100.0 if unit.lower() in _CRORE_UNITS else 1.0
 
 
+def monthly_rupees_to_lpa(rupees: float) -> float:
+    return rupees * _MONTHS_PER_YEAR / _RUPEES_PER_LAKH
+
+
+def _rupees_to_lpa(digits: str, *, per_month: bool) -> float:
+    rupees = float(digits.replace(",", ""))
+    return monthly_rupees_to_lpa(rupees) if per_month else rupees / _RUPEES_PER_LAKH
+
+
 def parse_salary_lpa(text: str) -> tuple[float, float] | None:
+    """The salary range in LPA, from lakh/crore text or rupees per month or per year."""
     if match := _SALARY_RANGE.search(text):
         # "1 Cr - 1.5 Cr": a unit written only on the high end applies to the low end too.
         low_unit = match.group("low_unit") or match.group("high_unit")
@@ -103,21 +124,21 @@ def parse_salary_lpa(text: str) -> tuple[float, float] | None:
     if match := _SALARY.search(text):
         value = float(match.group("value")) * _lpa_multiplier(match.group("unit"))
         return value, value
+    if match := _RUPEE_SALARY.search(text):
+        per_month = match.group("month") is not None
+        low = _rupees_to_lpa(match.group("low"), per_month=per_month)
+        high = _rupees_to_lpa(match.group("high") or match.group("low"), per_month=per_month)
+        return low, high
     return None
 
 
 def employment_type(title: str, employment_text: str) -> str:
-    if employment_text.strip():
-        if _INTERNSHIP.search(employment_text):
-            return "internship"
-        if _CONTRACT_FIELD.search(employment_text):
-            return "contract"
-        return "full_time"
-    if _INTERNSHIP.search(title):
+    # Naukri marks many internships "Full Time" (the hours), so an Intern title wins.
+    if _INTERNSHIP.search(title) or _INTERNSHIP.search(employment_text):
         return "internship"
-    if _CONTRACT_TITLE.search(title):
-        return "contract"
-    return "full_time"
+    if employment_text.strip():
+        return "contract" if _CONTRACT_FIELD.search(employment_text) else "full_time"
+    return "contract" if _CONTRACT_TITLE.search(title) else "full_time"
 
 
 def meets_seniority(
@@ -200,6 +221,12 @@ def apply_filters(
     if kind not in filters.employment_types:
         return FilterDecision(False, f"employment type {kind}")
     salary = parse_salary_lpa(salary_text)
-    if salary is not None and salary[1] < filters.salary_lpa.min:
+    if salary is None:
+        return FilterDecision(True)
+    stipend_floor = filters.internship_stipend_min_per_month
+    if kind == "internship" and stipend_floor is not None:
+        if salary[1] < monthly_rupees_to_lpa(stipend_floor):
+            return FilterDecision(False, f"stipend below \u20b9{stipend_floor:,}/month")
+    elif salary[1] < filters.salary_lpa.min:
         return FilterDecision(False, f"salary below {format_number(filters.salary_lpa.min)} LPA")
     return FilterDecision(True)
