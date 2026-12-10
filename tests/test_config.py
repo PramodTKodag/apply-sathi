@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
@@ -15,7 +16,7 @@ from apply_sathi.config import (
     load_config,
     run_readiness_problems,
 )
-from conftest import PROJECT_ROOT, ready_profile, ready_search
+from conftest import EXAMPLES_DIR, PROJECT_ROOT, ready_profile, ready_search
 
 
 def test_examples_load_with_design_defaults(make_project: Callable[..., Path]) -> None:
@@ -428,3 +429,28 @@ def test_no_never_disclosed_words_without_education_hidden(
 ) -> None:
     profile = load_config(make_project(fresher_profile)).profile
     assert profile.never_disclosed_words() == []
+
+
+def fresher_example_facts() -> dict[str, Any]:
+    text = (EXAMPLES_DIR / "profile.example.yaml").read_text(encoding="utf-8")
+    block = text.split("# fresher-example-start\n")[1].split("# fresher-example-end\n")[0]
+    lines = block.splitlines()
+    assert lines
+    assert all(line.startswith("# ") for line in lines)
+    return yaml.safe_load("facts:\n" + "\n".join(line[2:] for line in lines))["facts"]
+
+
+def test_profile_example_fresher_block_is_run_ready(make_project: Callable[..., Path]) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        ready_profile(data)
+        data["facts"].update(fresher_example_facts())
+
+    config = load_config(ready_root(make_project, mutate))
+    assert config.profile.facts.work_status == "fresher"
+    assert run_readiness_problems(config) == []
+
+
+def test_profile_example_lists_the_new_fact_keys() -> None:
+    facts = yaml.safe_load((EXAMPLES_DIR / "profile.example.yaml").read_text())["facts"]
+    assert facts["work_status"] == "experienced"
+    assert {"active_backlogs", "education_gap_years", "education"} <= set(facts)

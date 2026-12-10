@@ -10,6 +10,8 @@ to you instead of guessed.
 
 - Apply without your approval (unless you set `behaviour.approval_mode: auto_when_confident`).
 - Solve captchas, OTPs or other verification. It pauses and tells you on Telegram.
+- Answer a service bond question or tick a declaration ("I declare", "I agree") for you.
+  Those always come to you on Telegram.
 - Apply on company websites. Those jobs are listed in the daily summary for you.
 - Store secrets in files. Tokens and keys live in macOS Keychain only.
 
@@ -51,6 +53,7 @@ in `config/search.yaml`, also run
    once every fact is checked; `run` needs it, together with both CTC values. Facts listed
    under `never_disclose` are never sent to Claude; the bot may fill them on portal forms
    from your profile.
+   New to work? See [Freshers and early-career](#freshers-and-early-career) first.
 2. **Claude.** Set `claude.backend` in `config/search.yaml` to match:
    - `claude_code` (default): Claude Code must be installed and logged in on this Mac with
      a Pro or Max subscription. If it is not, run `claude`, then `/login`, once. apply-sathi
@@ -71,6 +74,45 @@ in `config/search.yaml`, also run
    would be sent for approval; nothing is applied.
 8. **Run.** `uv run apply-sathi run` in a terminal, or `uv run apply-sathi install-service`
    to start it at login (launchd). Stop it with `uv run apply-sathi uninstall-service`.
+
+## Freshers and early-career
+
+apply-sathi also works with 0-2 years of experience.
+
+- **Search.** On Naukri, set the Experience filter to your years (0 for a fresher) before
+  you copy the search URL. In `config/search.yaml`, set `filters.min_seniority: any`.
+  While you have under 2 years, titles such as Senior, Lead, Architect or Manager are
+  skipped.
+- **Profile.** Set `work_status: fresher`, `current_ctc_lpa: 0` and `active_backlogs`, and
+  fill in the `education` block. A graduation entry with degree, stream, passing year and
+  score is required. Add post-graduation, diploma, class 12 or class 10 if you have them.
+  Keep each `score` on the scale printed on your marksheet (`percent`, `cgpa_10` or
+  `cgpa_4`). Add `percentage` only if your marksheet or university prints one; the bot never
+  converts CGPA to a percentage. `config/profile.example.yaml` has a commented example.
+- **Eligibility.** When a job states a batch, a marks cutoff, a backlog limit or a gap limit
+  that you do not meet, it is skipped. Degree rules, service bonds and anything unclear
+  show as `Check:` lines on the approval card.
+- **Questions for you.** For a fresher, a marks, percentage or CGPA question that no rule
+  can answer, a backlog question that mixes active and past backlogs, and a degree or
+  stream question with an unclear level all come to you on Telegram.
+- **Always your call.** Service bond or agreement questions, and declarations such as
+  "I declare", "I certify", "I agree" or "I consent", always come to you on Telegram, for
+  every user. A declaration is found in the question text or in an answer option written
+  as a declaration sentence. A plain "I agree" option on a preference question, such as
+  shifts, is not one. Your reply is never saved for next time.
+- **Scams.** Naukri never charges you to apply for a job. A job whose description clearly
+  asks you to pay a registration, training, security, joining or similar fee is skipped.
+  A sentence that says there is no fee ("no registration fee") does not skip the job. If
+  Claude's check still sees a fee mentioned in such a sentence, the card shows
+  `Fee: job mentions a fee; see the job page`, so read the job page. A fake interview may
+  ask for a face scan, bank details or an OTP: never share them.
+
+### Experience gap (all users)
+
+`filters.max_experience_gap_years` in `config/search.yaml` (default 1) skips a job whose
+minimum experience is more than your `total_experience_years` plus that gap. This applies
+to experienced users too: with 5 years, a job asking for 7+ is skipped. Set it to `-1` to
+turn it off.
 
 ## Daily use
 
