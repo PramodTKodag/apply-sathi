@@ -53,7 +53,8 @@ in `profiles/<id>/config/search.yaml`, also run
    (search URLs, role tracks, filters,
    schedule, caps). Paste Naukri search URLs without a salary filter (no `ctcFilter`); set
    `filters.salary_lpa` (`min` and `max`, in LPA) and the bot adds the salary filter to every
-   search. Only `min` skips jobs; `max` just narrows the search. Both files are gitignored.
+   search. Only `min` skips jobs; `max` just narrows the search. Internships can have their
+   own floor; see [Freshers and early-career](#freshers-and-early-career). Both files are gitignored.
    Put your resume PDF where `resume_path` points (relative to `profiles/<id>/`). Set `reviewed: true` in `profile.yaml`
    once every fact is checked; `run` needs it, together with both CTC values. Facts listed
    under `never_disclose` are never sent to Claude; the bot may fill them on portal forms
@@ -91,6 +92,11 @@ apply-sathi also works with 0-2 years of experience.
   `filters.min_seniority: any`.
   While you have under 2 years, titles such as Senior, Lead, Architect or Manager are
   skipped.
+- **Internships.** Add `internship` to `filters.employment_types`. A job whose title says
+  Intern or Internship counts as an internship, even when Naukri marks it Full Time. Set
+  `filters.internship_stipend_min_per_month` (rupees a month, for example `10000`) to skip
+  internships that pay less; without it, internships use `salary_lpa.min`. Pay shown per
+  month ("15,000/month") or in rupees a year ("70,000-90,000 PA") is read as well as lakhs.
 - **Profile.** Set `work_status: fresher`, `current_ctc_lpa: 0` and `active_backlogs`, and
   fill in the `education` block. A graduation entry with degree, stream, passing year and
   score is required. Add post-graduation, diploma, class 12 or class 10 if you have them.
