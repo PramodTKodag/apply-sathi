@@ -51,6 +51,11 @@ _NEGATION = re.compile(
 )
 
 
+def split_sentences(text: str) -> list[str]:
+    """Sentences of `text`, split at ., ! or ? before whitespace and at line breaks."""
+    return _SENTENCE_END.split(text)
+
+
 def mentions_negation(text: str) -> bool:
     """True when the text says no, not, never, without, free of cost or an n't contraction."""
     return _NEGATION.search(text) is not None
@@ -139,7 +144,7 @@ def asks_for_fee(text: str) -> bool:
     """
     return any(
         _FEE_REQUEST.search(sentence) and not mentions_negation(sentence)
-        for sentence in _SENTENCE_END.split(text)
+        for sentence in split_sentences(text)
     )
 
 

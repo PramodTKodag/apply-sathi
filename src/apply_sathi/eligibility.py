@@ -22,7 +22,7 @@ from apply_sathi.config import (
     ScoreScale,
     format_number,
 )
-from apply_sathi.filtering import FEE_SKIP_REASON, mentions_negation
+from apply_sathi.filtering import FEE_SKIP_REASON, mentions_negation, split_sentences
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +177,18 @@ def format_score(value: float, scale: ScoreScale) -> str:
     return f"{format_number(value)}/{format_number(SCALE_MAXIMUM[scale])} CGPA"
 
 
+def _fee_is_negated(fee: FeeRequest, description: str) -> bool:
+    """True when every sentence holding the fee quote is negated, as "No registration fee"."""
+    holding = [
+        sentence
+        for sentence in split_sentences(description)
+        if _is_quoted(fee.quote, _flatten(sentence))
+    ]
+    if not holding:  # the quote spans a sentence break, so only its own words can negate it
+        return mentions_negation(fee.quote)
+    return all(mentions_negation(sentence) for sentence in holding)
+
+
 def _plural(value: float, unit: str) -> str:
     return f"{format_number(value)} {unit}{'' if value == 1 else 's'}"
 
@@ -272,7 +284,7 @@ def assess_eligibility(
     if stated.bond is not None:
         checks.append(_bond_check(stated.bond))
     if stated.fee_requested is not None:
-        if mentions_negation(stated.fee_requested.quote):
+        if _fee_is_negated(stated.fee_requested, description):
             checks.append(FEE_MENTIONED_CHECK)
         else:
             skips.append(FEE_SKIP_REASON)

@@ -4,6 +4,7 @@ import pytest
 
 from apply_sathi.config import EducationEntry, EducationScore, Facts, ScoreScale
 from apply_sathi.eligibility import (
+    FEE_MENTIONED_CHECK,
     NO_ELIGIBILITY_RULES,
     BacklogLimit,
     BatchYear,
@@ -281,6 +282,26 @@ def test_a_negated_fee_quote_is_a_check_not_a_skip() -> None:
     assert assess("No registration fee is charged to candidates.", fee_requested=fee) == check(
         "Fee: job mentions a fee; see the job page"
     )
+
+
+def test_a_fee_quote_in_a_negated_sentence_is_a_check_not_a_skip() -> None:
+    fee = FeeRequest(quote="registration fee")
+    assert assess("No registration fee is charged.", fee_requested=fee) == check(
+        FEE_MENTIONED_CHECK
+    )
+
+
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Pay a registration fee of Rs 2000.",
+        "No experience needed. Pay a registration fee of Rs 2000.",
+        "No registration fee for walk-ins.\nPay a registration fee of Rs 2000 online.",
+    ],
+)
+def test_a_fee_quote_in_a_sentence_without_negation_still_skips(description: str) -> None:
+    fee = FeeRequest(quote="registration fee")
+    assert assess(description, fee_requested=fee) == skip(FEE_SKIP_REASON)
 
 
 def test_a_fee_demand_quote_still_skips() -> None:
