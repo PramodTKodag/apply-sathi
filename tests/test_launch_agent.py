@@ -1,7 +1,10 @@
 import plistlib
 from pathlib import Path
 
+import pytest
+
 from apply_sathi.launch_agent import LABEL, install, plist_path, render_plist, uninstall
+from apply_sathi.profiles import ProfileError
 
 
 def render(tmp_path: Path) -> bytes:
@@ -90,3 +93,14 @@ def test_second_install_boots_out_the_old_agent_first(tmp_path: Path) -> None:
     run.calls.clear()
     install(render(tmp_path), path, run=run)
     assert [call[1] for call in run.calls] == ["bootout", "bootstrap"]
+
+
+def test_plist_refuses_an_invalid_profile_id(tmp_path: Path) -> None:
+    with pytest.raises(ProfileError, match="not a valid profile id"):
+        render_plist(
+            python=Path("/usr/bin/python3"),
+            project_root=tmp_path,
+            profile_id="External Drive Beta",
+            path_env="/usr/bin",
+            log_dir=tmp_path / "logs",
+        )

@@ -43,7 +43,7 @@ def list_profile_ids(repo_root: Path) -> list[str]:
     return sorted(
         entry.name
         for entry in directory.iterdir()
-        if entry.is_dir() and PROFILE_ID_PATTERN.fullmatch(entry.name)
+        if entry.is_dir() and not entry.is_symlink() and PROFILE_ID_PATTERN.fullmatch(entry.name)
     )
 
 
@@ -57,10 +57,7 @@ def read_active(repo_root: Path) -> str | None:
 
 def write_active(repo_root: Path, profile_id: str) -> None:
     """Atomic: a reader sees the old id or the new one, never a half-written file."""
-    if not profile_root(repo_root, profile_id).is_dir():
-        raise ProfileError(
-            f"Profile {profile_id!r} does not exist. Run `apply-sathi profile list`."
-        )
+    _require_profile_dir(repo_root, profile_id)
     directory = profiles_dir(repo_root)
     descriptor, temp_name = tempfile.mkstemp(dir=directory, prefix=".active.")
     try:
@@ -79,11 +76,27 @@ def resolve_profile(repo_root: Path, requested: str | None) -> str:
         raise ProfileError(
             "No active profile. Run `apply-sathi profile use <id>`, or pass --profile <id>."
         )
-    if not profile_root(repo_root, profile_id).is_dir():
+    _require_profile_dir(repo_root, profile_id)
+    return profile_id
+
+
+def _require_profile_dir(repo_root: Path, profile_id: str) -> None:
+    root = profile_root(repo_root, profile_id)
+    if root.is_symlink():
+        raise _symlinked_profile_error(profile_id, root)
+    if not root.is_dir():
         raise ProfileError(
             f"Profile {profile_id!r} does not exist. Run `apply-sathi profile list`."
         )
-    return profile_id
+
+
+def _symlinked_profile_error(profile_id: str, root: Path) -> ProfileError:
+    """A symlinked profile would read and write wherever the link points, maybe another
+    profile's data."""
+    return ProfileError(
+        f"Profile {profile_id!r} is a symlink ({root}). A profile must be a real folder "
+        "under profiles/."
+    )
 
 
 def create_profile(repo_root: Path, profile_id: str) -> Path:
@@ -94,6 +107,8 @@ def create_profile(repo_root: Path, profile_id: str) -> Path:
     if missing:
         raise ProfileError("missing example config: " + ", ".join(missing))
     _private_dir(profiles_dir(repo_root))
+    if root.is_symlink():
+        raise _symlinked_profile_error(profile_id, root)
     try:
         root.mkdir(mode=_PRIVATE_DIR_MODE)
     except FileExistsError:

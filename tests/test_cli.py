@@ -113,6 +113,23 @@ def test_missing_config_exits_78(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert "apply-sathi profile create" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("pick", [("--profile", "beta"), ()])
+def test_a_symlinked_profile_is_refused(
+    app_config: AppConfig,
+    repo_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    pick: tuple[str, ...],
+) -> None:
+    """profiles/beta -> profiles/test-user would run beta on test-user's data."""
+    (repo_root / "profiles" / "beta").symlink_to(app_config.root)
+    (repo_root / "profiles" / "active").write_text("beta\n")
+
+    assert run_cli(repo_root, "status", *pick) == 78
+
+    assert "symlink" in capsys.readouterr().err
+    assert not app_config.data_dir.exists()
+
+
 def test_resume_clears_the_pause(app_config: AppConfig, repo_root: Path) -> None:
     store = open_store(app_config)
     store.set_setting(Setting.PAUSED_REASON, "captcha")

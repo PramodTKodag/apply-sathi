@@ -14,7 +14,7 @@ from telegram.ext import Application
 
 from apply_sathi.claude.backend import ClaudeAuthError, ClaudeTransient, ClaudeUsageLimited
 from apply_sathi.claude.factory import CallCappedBackend
-from apply_sathi.config import AppConfig, load_config
+from apply_sathi.config import AppConfig
 from apply_sathi.daemon import Daemon
 from apply_sathi.keychain import SecretName, SecretStore
 from apply_sathi.logging_setup import RedactingFilter
@@ -36,7 +36,7 @@ from apply_sathi.runtime import (
 )
 from apply_sathi.store import JobStatus, Setting, Store
 from apply_sathi.telegram_bot import Button, TelegramGateway
-from conftest import TEST_PROFILE_ID, ready_search
+from conftest import TEST_PROFILE_ID, load_test_profile, ready_search
 from fakes import ScriptedBackend
 from test_claude_factory import with_backend
 from test_daemon import CARD_ID, FakePortal, Harness, approved_job_with_card, harness
@@ -102,7 +102,7 @@ def test_claude_secret_name_follows_the_backend(app_config: AppConfig) -> None:
 def test_dry_run_skips_the_run_readiness_checks(make_project: Callable[..., Path]) -> None:
     root = make_project(None, ready_search)
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4 placeholder")
-    config = load_config(root)
+    config = load_test_profile(root)
     store = Store.in_memory()
     secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, "123456:" + "a" * 35)

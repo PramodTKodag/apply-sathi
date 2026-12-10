@@ -22,7 +22,7 @@ from conftest import EXAMPLES_DIR
 
 def make_repo(tmp_path: Path) -> Path:
     """A temp repo holding only the example configs, like a fresh clone."""
-    (tmp_path / "config").mkdir()
+    (tmp_path / "config").mkdir(parents=True)
     for name in ("profile", "search"):
         source = EXAMPLES_DIR / f"{name}.example.yaml"
         (tmp_path / "config" / f"{name}.example.yaml").write_text(source.read_text())
@@ -136,3 +136,54 @@ def test_profile_root_validates_the_id(tmp_path: Path) -> None:
 
 def test_profile_command_names_the_profile() -> None:
     assert profile_command("alpha", "telegram link") == "apply-sathi telegram link --profile alpha"
+
+
+def test_resolve_profile_refuses_a_symlinked_profile(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    create_profile(repo, "alpha")
+    (profiles_dir(repo) / "beta").symlink_to(profiles_dir(repo) / "alpha")
+
+    with pytest.raises(ProfileError, match="symlink"):
+        resolve_profile(repo, "beta")
+
+
+def test_resolve_profile_refuses_an_active_profile_that_is_a_symlink(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    create_profile(repo, "alpha")
+    (profiles_dir(repo) / "beta").symlink_to(profiles_dir(repo) / "alpha")
+    (profiles_dir(repo) / "active").write_text("beta\n")
+
+    with pytest.raises(ProfileError, match="symlink"):
+        resolve_profile(repo, None)
+
+
+def test_write_active_refuses_a_symlinked_profile(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    create_profile(repo, "alpha")
+    (profiles_dir(repo) / "beta").symlink_to(profiles_dir(repo) / "alpha")
+
+    with pytest.raises(ProfileError, match="symlink"):
+        write_active(repo, "beta")
+    assert read_active(repo) is None
+
+
+def test_list_profile_ids_skips_symlinked_profiles(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    create_profile(repo, "alpha")
+    (profiles_dir(repo) / "beta").symlink_to(profiles_dir(repo) / "alpha")
+
+    assert list_profile_ids(repo) == ["alpha"]
+
+
+def test_create_profile_refuses_a_symlinked_profile_and_leaves_its_target_alone(
+    tmp_path: Path,
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    profiles_dir(repo).mkdir()
+    (profiles_dir(repo) / "beta").symlink_to(elsewhere)
+
+    with pytest.raises(ProfileError, match="symlink"):
+        create_profile(repo, "beta")
+    assert list(elsewhere.iterdir()) == []

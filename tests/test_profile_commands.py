@@ -144,7 +144,7 @@ def two_ready_profiles(
     backend = MemoryKeyring()
     for profile_id in ("test-user", "beta"):
         SecretStore(profile_id, backend).set(SecretName.TELEGRAM_BOT_TOKEN, TELEGRAM_TOKEN)
-        link_telegram(load_config(repo_root / "profiles" / profile_id))
+        link_telegram(load_config(repo_root, profile_id))
     monkeypatch.setenv("HOME", str(repo_root / "home"))
     return backend
 
@@ -152,7 +152,7 @@ def two_ready_profiles(
 def test_use_switches_after_confirming_and_shows_the_old_queue(
     two_ready_profiles: MemoryKeyring, repo_root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    store = open_store(load_config(repo_root / "profiles" / "test-user"))
+    store = open_store(load_config(repo_root, "test-user"))
     try:
         _insert_job_with_status(store, "1", JobStatus.APPROVED)
     finally:

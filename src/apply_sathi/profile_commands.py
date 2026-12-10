@@ -18,7 +18,6 @@ from apply_sathi.profiles import (
     create_profile,
     list_profile_ids,
     profile_command,
-    profile_root,
     profiles_dir,
     read_active,
     resolve_profile,
@@ -45,7 +44,7 @@ class ProfileSummary:
 
 def summarize_profile(repo_root: Path, profile_id: str) -> ProfileSummary:
     """Raises ConfigError when the profile's YAML is missing or invalid."""
-    config = load_config(profile_root(repo_root, profile_id))
+    config = load_config(repo_root, profile_id)
     store = open_store(config)
     try:
         return ProfileSummary(
@@ -198,7 +197,7 @@ def profile_use(
         print(f"{target_id} is already the active profile.")
         return EX_OK
     try:
-        config = load_config(profile_root(repo_root, target_id))
+        config = load_config(repo_root, target_id)
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG

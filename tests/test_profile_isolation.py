@@ -27,7 +27,7 @@ def make_profile(repo: Path, profile_id: str) -> AppConfig:
             data["facts"]["current_location"] = MARKERS[profile_id]
         (root / "config" / f"{name}.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4 placeholder")
-    return load_config(root)
+    return load_config(repo, profile_id)
 
 
 @pytest.fixture

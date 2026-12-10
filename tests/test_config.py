@@ -8,7 +8,6 @@ import yaml
 
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
-    AppConfig,
     ConfigError,
     EducationEntry,
     EducationScore,
@@ -18,11 +17,18 @@ from apply_sathi.config import (
     load_config,
     run_readiness_problems,
 )
-from conftest import EXAMPLES_DIR, PROJECT_ROOT, ready_profile, ready_search
+from conftest import (
+    EXAMPLES_DIR,
+    PROJECT_ROOT,
+    TEST_PROFILE_ID,
+    load_test_profile,
+    ready_profile,
+    ready_search,
+)
 
 
 def test_examples_load_with_design_defaults(make_project: Callable[..., Path]) -> None:
-    config = load_config(make_project())
+    config = load_test_profile(make_project())
     assert config.search.claude.backend == "claude_code"
     assert config.search.claude.first_pass_model == "claude-haiku-5-5"
     assert config.search.limits.daily_apply_cap == 15
@@ -37,17 +43,17 @@ def test_examples_load_with_design_defaults(make_project: Callable[..., Path]) -
 def test_bad_value_names_the_field(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d["scoring"].update(apply_threshold=150))
     with pytest.raises(ConfigError, match=r"scoring\.apply_threshold"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_salary_range_is_required(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d["filters"].pop("salary_lpa"))
     with pytest.raises(ConfigError, match=r"filters\.salary_lpa: Field required"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_salary_range_loads_from_the_example(make_project: Callable[..., Path]) -> None:
-    salary = load_config(make_project()).search.filters.salary_lpa
+    salary = load_test_profile(make_project()).search.filters.salary_lpa
     assert (salary.min, salary.max) == (15, 50)
 
 
@@ -67,46 +73,49 @@ def test_bad_salary_range_names_the_field(
 ) -> None:
     root = make_project(mutate_search=lambda d: d["filters"].update(salary_lpa=salary))
     with pytest.raises(ConfigError, match=field):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_the_old_min_salary_key_is_gone(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d["filters"].update(min_salary_lpa=15))
     with pytest.raises(ConfigError, match="min_salary_lpa"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_unknown_key_is_rejected(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d.update(typo_key=1))
     with pytest.raises(ConfigError, match="typo_key"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_unsupported_portal_is_rejected(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d["portals"].update(monster={"search_urls": []}))
     with pytest.raises(ConfigError, match="unsupported portal"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_gap_seconds_must_be_ordered(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_search=lambda d: d["limits"].update(gap_seconds=[120, 60]))
     with pytest.raises(ConfigError, match=r"limits\.gap_seconds"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_missing_config_points_to_profile_create(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="apply-sathi profile create"):
-        load_config(tmp_path)
+        load_config(tmp_path, TEST_PROFILE_ID)
 
 
-def test_profile_id_is_the_profile_folder_name(app_config: AppConfig) -> None:
-    assert app_config.profile_id == "test-user"
+def test_profile_id_is_the_requested_id(make_project: Callable[..., Path], repo_root: Path) -> None:
+    make_project()
+    config = load_config(repo_root, "test-user")
+    assert config.profile_id == "test-user"
+    assert config.root == repo_root.resolve() / "profiles" / "test-user"
 
 
 def test_never_disclose_must_name_known_keys(make_project: Callable[..., Path]) -> None:
     root = make_project(mutate_profile=lambda d: d.update(never_disclose=["phone_number"]))
     with pytest.raises(ConfigError, match="unknown fact keys: phone_number"):
-        load_config(root)
+        load_test_profile(root)
 
 
 def test_disclosable_facts_hide_never_disclose(make_project: Callable[..., Path]) -> None:
@@ -114,7 +123,7 @@ def test_disclosable_facts_hide_never_disclose(make_project: Callable[..., Path]
         data["facts"]["current_ctc_lpa"] = 18
         data["never_disclose"] = ["current_ctc_lpa"]
 
-    profile = load_config(make_project(mutate_profile=mutate)).profile
+    profile = load_test_profile(make_project(mutate_profile=mutate)).profile
     disclosable = profile.disclosable_facts()
     assert "current_ctc_lpa" not in disclosable
     assert disclosable["skill_years.python"] == 5
@@ -132,7 +141,7 @@ def test_never_disclosed_list_facts_flatten_per_element(
         ]
         data["never_disclose"] = ["expected_ctc_range_lpa", "preferred_locations"]
 
-    profile = load_config(make_project(mutate_profile=mutate)).profile
+    profile = load_test_profile(make_project(mutate_profile=mutate)).profile
     assert profile.never_disclosed_values() == ["24", "30", "Hyderabad", "Chennai"]
 
 
@@ -143,7 +152,7 @@ def test_preferred_locations_carry_a_priority(make_project: Callable[..., Path])
             {"name": "Chennai", "priority": 2},
         ]
 
-    profile = load_config(make_project(mutate_profile=mutate)).profile
+    profile = load_test_profile(make_project(mutate_profile=mutate)).profile
     assert [(p.name, p.priority) for p in profile.facts.preferred_locations] == [
         ("Hyderabad", 1),
         ("Chennai", 2),
@@ -173,11 +182,11 @@ def test_invalid_preferred_locations_are_rejected(
         data["facts"]["preferred_locations"] = locations
 
     with pytest.raises(ConfigError, match=message):
-        load_config(make_project(mutate_profile=mutate))
+        load_test_profile(make_project(mutate_profile=mutate))
 
 
 def test_readiness_lists_every_gap(make_project: Callable[..., Path]) -> None:
-    problems = run_readiness_problems(load_config(make_project()))
+    problems = run_readiness_problems(load_test_profile(make_project()))
     joined = "\n".join(problems)
     assert "reviewed: true" in joined
     assert "current_ctc_lpa" in joined
@@ -189,7 +198,7 @@ def test_readiness_lists_every_gap(make_project: Callable[..., Path]) -> None:
 def test_ready_config_has_no_problems(make_project: Callable[..., Path]) -> None:
     root = make_project(ready_profile, ready_search)
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4")
-    assert run_readiness_problems(load_config(root)) == []
+    assert run_readiness_problems(load_test_profile(root)) == []
 
 
 def test_search_url_with_a_salary_filter_blocks_startup(
@@ -203,7 +212,7 @@ def test_search_url_with_a_salary_filter_blocks_startup(
 
     root = make_project(ready_profile, mutate)
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4")
-    assert dry_run_problems(load_config(root)) == [
+    assert dry_run_problems(load_test_profile(root)) == [
         "search.yaml: remove ctcFilter from portals.naukri.search_urls[1]; "
         "the salary range comes from filters.salary_lpa"
     ]
@@ -276,7 +285,7 @@ def ready_root(
 def test_work_status_defaults_to_experienced_without_education(
     make_project: Callable[..., Path],
 ) -> None:
-    facts = load_config(make_project()).profile.facts
+    facts = load_test_profile(make_project()).profile.facts
     assert facts.work_status == "experienced"
     assert facts.education == []
     assert facts.active_backlogs is None
@@ -284,7 +293,7 @@ def test_work_status_defaults_to_experienced_without_education(
 
 
 def test_ready_fresher_has_no_problems(make_project: Callable[..., Path]) -> None:
-    config = load_config(ready_root(make_project, fresher_profile))
+    config = load_test_profile(ready_root(make_project, fresher_profile))
     assert config.profile.facts.current_ctc_lpa == 0
     assert run_readiness_problems(config) == []
 
@@ -314,7 +323,7 @@ def test_fresher_readiness_names_each_gap(
         fresher_profile(data)
         data["facts"].update(changes)
 
-    problems = run_readiness_problems(load_config(ready_root(make_project, mutate)))
+    problems = run_readiness_problems(load_test_profile(ready_root(make_project, mutate)))
     assert problems == [f"profile.yaml: {problem}"]
 
 
@@ -335,14 +344,14 @@ def test_fresher_readiness_checks_min_seniority(
         ready_search(data)
         data["filters"]["min_seniority"] = min_seniority
 
-    config = load_config(ready_root(make_project, fresher_profile, search))
+    config = load_test_profile(ready_root(make_project, fresher_profile, search))
     assert run_readiness_problems(config) == problems
 
 
 def test_senior_min_seniority_is_no_problem_for_an_experienced_user(
     make_project: Callable[..., Path],
 ) -> None:
-    config = load_config(ready_root(make_project, ready_profile, ready_search))
+    config = load_test_profile(ready_root(make_project, ready_profile, ready_search))
     assert config.search.filters.min_seniority == "senior"
     assert run_readiness_problems(config) == []
 
@@ -355,7 +364,7 @@ def test_zero_current_ctc_is_only_for_freshers(make_project: Callable[..., Path]
     with pytest.raises(
         ConfigError, match="current_ctc_lpa can be 0 only when work_status is fresher"
     ):
-        load_config(make_project(mutate))
+        load_test_profile(make_project(mutate))
 
 
 def test_negative_current_ctc_is_rejected_for_a_fresher_too(
@@ -366,7 +375,7 @@ def test_negative_current_ctc_is_rejected_for_a_fresher_too(
         data["facts"]["current_ctc_lpa"] = -1
 
     with pytest.raises(ConfigError, match="greater than or equal to 0"):
-        load_config(make_project(mutate))
+        load_test_profile(make_project(mutate))
 
 
 @pytest.mark.parametrize(
@@ -400,7 +409,7 @@ def test_education_entries_are_validated(
         data["facts"]["education"] = entries
 
     with pytest.raises(ConfigError, match=message):
-        load_config(make_project(mutate))
+        load_test_profile(make_project(mutate))
 
 
 def test_school_levels_need_no_degree(make_project: Callable[..., Path]) -> None:
@@ -409,7 +418,7 @@ def test_school_levels_need_no_degree(make_project: Callable[..., Path]) -> None
             {"level": "class_10", "passing_year": 2020, "score": {"value": 91, "scale": "percent"}}
         ]
 
-    facts = load_config(make_project(mutate)).profile.facts
+    facts = load_test_profile(make_project(mutate)).profile.facts
     entry = facts.education_entry("class_10")
     assert entry is not None
     assert entry.degree is None
@@ -438,7 +447,7 @@ def test_fresher_facts_sent_to_claude_include_education_and_status(
         data["facts"]["education_gap_years"] = 1
         data["never_disclose"] = ["current_ctc_lpa"]
 
-    disclosable = load_config(make_project(mutate)).profile.disclosable_facts()
+    disclosable = load_test_profile(make_project(mutate)).profile.disclosable_facts()
     assert disclosable["work_status"] == "fresher"
     assert disclosable["active_backlogs"] == 0
     assert disclosable["education_gap_years"] == 1
@@ -447,7 +456,7 @@ def test_fresher_facts_sent_to_claude_include_education_and_status(
 
 
 def test_empty_education_is_not_sent_to_claude(make_project: Callable[..., Path]) -> None:
-    disclosable = load_config(make_project()).profile.disclosable_facts()
+    disclosable = load_test_profile(make_project()).profile.disclosable_facts()
     assert "education" not in disclosable
 
 
@@ -458,7 +467,7 @@ def test_a_fresher_zero_ctc_is_not_a_never_disclose_value(
         fresher_profile(data)
         data["never_disclose"] = ["current_ctc_lpa"]
 
-    profile = load_config(make_project(mutate)).profile
+    profile = load_test_profile(make_project(mutate)).profile
     assert "current_ctc_lpa" not in profile.disclosable_facts()
     assert profile.never_disclosed_values() == []
 
@@ -470,7 +479,7 @@ def test_never_disclosed_education_flattens_to_each_value(
         fresher_profile(data)
         data["never_disclose"] = ["education"]
 
-    profile = load_config(make_project(mutate)).profile
+    profile = load_test_profile(make_project(mutate)).profile
     assert profile.never_disclosed_values() == ["2026", "8.25", "77.5", "2022", "88.4"]
     assert profile.never_disclosed_words() == ["B.Tech", "Computer Science"]
 
@@ -478,7 +487,7 @@ def test_never_disclosed_education_flattens_to_each_value(
 def test_no_never_disclosed_words_without_education_hidden(
     make_project: Callable[..., Path],
 ) -> None:
-    profile = load_config(make_project(fresher_profile)).profile
+    profile = load_test_profile(make_project(fresher_profile)).profile
     assert profile.never_disclosed_words() == []
 
 
@@ -496,7 +505,7 @@ def test_profile_example_fresher_block_is_run_ready(make_project: Callable[..., 
         ready_profile(data)
         data["facts"].update(fresher_example_facts())
 
-    config = load_config(ready_root(make_project, mutate))
+    config = load_test_profile(ready_root(make_project, mutate))
     assert config.profile.facts.work_status == "fresher"
     assert run_readiness_problems(config) == []
 

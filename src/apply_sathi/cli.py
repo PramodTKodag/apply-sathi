@@ -42,7 +42,7 @@ from apply_sathi.profile_commands import (
     profile_list,
     profile_use,
 )
-from apply_sathi.profiles import ProfileError, profile_root, profiles_dir, resolve_profile
+from apply_sathi.profiles import ProfileError, profiles_dir, resolve_profile
 from apply_sathi.run_lock import RunLockBusy, hold_run_lock
 from apply_sathi.runtime import (
     StartupProblem,
@@ -162,7 +162,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
     if args.command == "secrets":
         return _secrets_set(SECRET_TARGETS[args.target], profile_id)
     try:
-        config = load_config(profile_root(repo_root, profile_id))
+        config = load_config(repo_root, profile_id)
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG
