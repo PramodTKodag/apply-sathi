@@ -18,6 +18,7 @@ from apply_sathi.eligibility import (
     format_score,
     ground,
 )
+from apply_sathi.filtering import FEE_SKIP_REASON
 
 GRADUATION = EducationEntry(
     level="graduation",
@@ -94,6 +95,27 @@ def test_grounding_drops_items_whose_quote_is_not_in_the_description(
     assert "dropped 1 degree_rules item(s)" in caplog.text
     assert "dropped 1 fee_requested item(s)" in caplog.text
     assert "MCA" not in caplog.text
+
+
+@pytest.mark.parametrize("quote", ["a", "fee", "registration", "no fee", "   ", ""])
+def test_a_quote_too_short_to_prove_anything_is_dropped(quote: str) -> None:
+    description = "A registration fee applies. No fee otherwise."
+    assert assess(description, fee_requested=FeeRequest(quote=quote)) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("description", "grounded"),
+    [
+        ("Pay the registration fee today.", True),
+        ("Pay the REGISTRATION   FEE.", True),
+        ("Pay the preregistration fees today.", False),
+        ("Pay the registration feed today.", False),
+        ("Pay the registration-fee today.", False),
+    ],
+)
+def test_a_quote_grounds_only_as_whole_words(description: str, grounded: bool) -> None:
+    item = DegreeRule(quote="registration fee", text="registration fee")
+    assert (ground(rules(degree_rules=[item]), description).degree_rules == [item]) is grounded
 
 
 def test_a_blank_quote_is_never_grounded() -> None:
@@ -193,8 +215,10 @@ def test_a_cutoff_that_is_not_a_number_is_a_check() -> None:
 )
 def test_backlog_limit(limit: int, mine: int | None, expected: EligibilityResult) -> None:
     facts = fresher_facts(active_backlogs=mine)
-    limit_rule = BacklogLimit(quote="backlogs", value=limit)
-    assert assess("Backlogs as per policy.", facts, max_active_backlogs=limit_rule) == expected
+    limit_rule = BacklogLimit(quote="active backlogs", value=limit)
+    assert (
+        assess("Active backlogs as per policy.", facts, max_active_backlogs=limit_rule) == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -216,8 +240,11 @@ def test_backlog_limit(limit: int, mine: int | None, expected: EligibilityResult
 )
 def test_education_gap_limit(limit: float, mine: float | None, expected: EligibilityResult) -> None:
     facts = fresher_facts(education_gap_years=mine)
-    gap_rule = GapLimit(quote="gap", value=limit)
-    assert assess("Any gap must be explained.", facts, max_education_gap_years=gap_rule) == expected
+    gap_rule = GapLimit(quote="education gap", value=limit)
+    assert (
+        assess("Any education gap must be explained.", facts, max_education_gap_years=gap_rule)
+        == expected
+    )
 
 
 def test_degree_rules_are_checks_never_skips() -> None:
@@ -246,6 +273,20 @@ def test_a_fee_request_skips_the_job() -> None:
     fee = FeeRequest(quote="must deposit Rs 5000")
     assert assess("Candidates must deposit Rs 5000 before onboarding.", fee_requested=fee) == skip(
         "asks for a fee"
+    )
+
+
+def test_a_negated_fee_quote_is_a_check_not_a_skip() -> None:
+    fee = FeeRequest(quote="No registration fee is charged")
+    assert assess("No registration fee is charged to candidates.", fee_requested=fee) == check(
+        "Fee: job mentions a fee; see the job page"
+    )
+
+
+def test_a_fee_demand_quote_still_skips() -> None:
+    fee = FeeRequest(quote="Pay a registration fee of Rs 2000")
+    assert assess("Pay a registration fee of Rs 2000 to apply.", fee_requested=fee) == skip(
+        FEE_SKIP_REASON
     )
 
 

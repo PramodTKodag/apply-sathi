@@ -51,6 +51,11 @@ _NEGATION = re.compile(
 )
 
 
+def mentions_negation(text: str) -> bool:
+    """True when the text says no, not, never, without, free of cost or an n't contraction."""
+    return _NEGATION.search(text) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class FilterDecision:
     passed: bool
@@ -133,7 +138,7 @@ def asks_for_fee(text: str) -> bool:
     fail-open: Claude's fee_requested check (added in a later task) is the backstop.
     """
     return any(
-        _FEE_REQUEST.search(sentence) and not _NEGATION.search(sentence)
+        _FEE_REQUEST.search(sentence) and not mentions_negation(sentence)
         for sentence in _SENTENCE_END.split(text)
     )
 

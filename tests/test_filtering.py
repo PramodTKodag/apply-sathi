@@ -8,6 +8,7 @@ from apply_sathi.filtering import (
     employment_type,
     is_excluded_company,
     meets_seniority,
+    mentions_negation,
     parse_experience_years,
     parse_salary_lpa,
 )
@@ -263,3 +264,17 @@ def test_an_excluded_company_is_reported_before_a_fee() -> None:
         False,
         "excluded company",
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("No registration fee is charged", True),
+        ("We don't charge any fee", True),
+        ("Free of cost", True),
+        ("Pay a registration fee of Rs 2000", False),
+        ("", False),
+    ],
+)
+def test_mentions_negation(text: str, expected: bool) -> None:
+    assert mentions_negation(text) is expected

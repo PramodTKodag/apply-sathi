@@ -7,6 +7,7 @@ line on the approval card. The bot never converts CGPA to a percentage.
 
 import logging
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -21,12 +22,18 @@ from apply_sathi.config import (
     ScoreScale,
     format_number,
 )
-from apply_sathi.filtering import FEE_SKIP_REASON
+from apply_sathi.filtering import FEE_SKIP_REASON, mentions_negation
 
 logger = logging.getLogger(__name__)
 
 # Levels whose passing year is the "batch" a job asks for.
 _BATCH_LEVELS: tuple[EducationLevel, ...] = ("graduation", "post_graduation")
+
+# A shorter quote proves nothing: "fee" or "a" is in almost any job description.
+_MIN_QUOTE_WORDS = 2
+_MIN_QUOTE_CHARS = 8
+
+FEE_MENTIONED_CHECK = "Fee: job mentions a fee; see the job page"
 
 type _Outcome = tuple[str | None, str | None]  # (skip reason, card check)
 _NO_OUTCOME: _Outcome = (None, None)
@@ -122,21 +129,33 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def _kept[T: _Quoted](field: str, items: Sequence[T], description: str) -> list[T]:
-    kept = [item for item in items if (quote := _flatten(item.quote)) and quote in description]
+def _is_quoted(quote: str, flat_description: str) -> bool:
+    """A quote of enough words and characters, found as whole words in the flattened text."""
+    flat_quote = _flatten(quote)
+    if len(flat_quote.split()) < _MIN_QUOTE_WORDS or len(flat_quote) < _MIN_QUOTE_CHARS:
+        return False
+    return re.search(rf"(?<!\w){re.escape(flat_quote)}(?!\w)", flat_description) is not None
+
+
+def _kept[T: _Quoted](field: str, items: Sequence[T], flat_description: str) -> list[T]:
+    kept = [item for item in items if _is_quoted(item.quote, flat_description)]
     if dropped := len(items) - len(kept):
         logger.debug("eligibility: dropped %d %s item(s) not quoted from the job", dropped, field)
     return kept
 
 
-def _kept_one[T: _Quoted](field: str, item: T | None, description: str) -> T | None:
+def _kept_one[T: _Quoted](field: str, item: T | None, flat_description: str) -> T | None:
     if item is None:
         return None
-    return next(iter(_kept(field, [item], description)), None)
+    return next(iter(_kept(field, [item], flat_description)), None)
 
 
 def ground(eligibility: Eligibility, description: str) -> Eligibility:
-    """Only the items whose quote is in `description`, ignoring case and runs of whitespace."""
+    """Only the items whose quote is in `description`.
+
+    A quote needs at least 2 words and 8 characters and must match whole words, ignoring case
+    and runs of whitespace.
+    """
     text = _flatten(description)
     return Eligibility(
         batch_years=_kept("batch_years", eligibility.batch_years, text),
@@ -253,5 +272,8 @@ def assess_eligibility(
     if stated.bond is not None:
         checks.append(_bond_check(stated.bond))
     if stated.fee_requested is not None:
-        skips.append(FEE_SKIP_REASON)
+        if mentions_negation(stated.fee_requested.quote):
+            checks.append(FEE_MENTIONED_CHECK)
+        else:
+            skips.append(FEE_SKIP_REASON)
     return EligibilityResult(skip_reasons=tuple(skips), checks=tuple(checks))
