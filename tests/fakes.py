@@ -9,8 +9,20 @@ from typing import Any
 from pydantic import BaseModel
 
 from apply_sathi.claude.backend import ClaudeRequest, ClaudeResult
-from apply_sathi.store import JobRecord, JobStatus, NewJob
+from apply_sathi.config import AppConfig
+from apply_sathi.runtime import open_store
+from apply_sathi.store import JobRecord, JobStatus, NewJob, Setting
 from apply_sathi.telegram_bot import Button, TelegramUnavailable
+
+TELEGRAM_TOKEN = "123456:" + "a" * 35
+
+
+def link_telegram(config: AppConfig) -> None:
+    """Mark Telegram as linked in the profile's database, as `telegram link` would."""
+    store = open_store(config)
+    store.set_setting(Setting.TELEGRAM_CHAT_ID, "42")
+    store.set_setting(Setting.TELEGRAM_USER_ID, "42")
+    store.close()
 
 
 class ScriptedBackend:

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import plistlib
 import signal
 import stat
 import subprocess
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 from telegram.error import Conflict, NetworkError
 
-from apply_sathi import __version__, cli
+from apply_sathi import __version__, cli, profile_commands
 from apply_sathi.browser import TargetClosedError
 from apply_sathi.config import AppConfig
 from apply_sathi.keychain import SecretName, SecretStore
@@ -24,9 +25,8 @@ from apply_sathi.runtime import StartupProblem, open_store
 from apply_sathi.store import Setting
 from apply_sathi.telegram_bot import LinkCandidate, TelegramUnavailable
 from conftest import TEST_PROFILE_ID
+from fakes import TELEGRAM_TOKEN, link_telegram
 from test_keychain import MemoryKeyring
-
-TELEGRAM_TOKEN = "123456:" + "a" * 35
 
 
 @pytest.fixture(autouse=True)
@@ -158,15 +158,8 @@ def test_install_service_refuses_while_setup_incomplete(
     def fail_install(*args: object, **kwargs: object) -> None:
         raise AssertionError("must not install")
 
-    monkeypatch.setattr(cli, "install", fail_install)
+    monkeypatch.setattr(profile_commands, "install", fail_install)
     assert run_cli(repo_root, "install-service") == 78
-
-
-def link_telegram(config: AppConfig) -> None:
-    store = open_store(config)
-    store.set_setting(Setting.TELEGRAM_CHAT_ID, "42")
-    store.set_setting(Setting.TELEGRAM_USER_ID, "42")
-    store.close()
 
 
 def fill_keychain(keychain: SecretStore) -> None:
@@ -187,7 +180,7 @@ def test_install_service_creates_the_log_dir_and_installs(
         installed["path"] = path
         installed["log_dir_mode"] = stat.S_IMODE((app_config.data_dir / "logs").stat().st_mode)
 
-    monkeypatch.setattr(cli, "install", fake_install)
+    monkeypatch.setattr(profile_commands, "install", fake_install)
 
     assert run_cli(repo_root, "install-service") == 0
 
@@ -195,6 +188,10 @@ def test_install_service_creates_the_log_dir_and_installs(
     assert str(app_config.data_dir / "logs" / "launchd.out.log").encode() in installed["plist"]
     assert installed["log_dir_mode"] == 0o700
     assert TELEGRAM_TOKEN.encode() not in installed["plist"]
+    assert plistlib.loads(installed["plist"])["ProgramArguments"][-2:] == [
+        "--profile",
+        TEST_PROFILE_ID,
+    ]
 
 
 def test_install_service_reports_a_launchctl_failure(
@@ -210,10 +207,30 @@ def test_install_service_reports_a_launchctl_failure(
     def failing_install(plist: bytes, path: Path) -> None:
         raise subprocess.CalledProcessError(5, ["launchctl"])
 
-    monkeypatch.setattr(cli, "install", failing_install)
+    monkeypatch.setattr(profile_commands, "install", failing_install)
 
     assert run_cli(repo_root, "install-service") == 1
     assert "exit 5" in capsys.readouterr().err
+
+
+def test_install_service_takes_no_profile_flag(app_config: AppConfig, repo_root: Path) -> None:
+    with pytest.raises(SystemExit):
+        run_cli(repo_root, "install-service", "--profile", "test-user")
+
+
+def test_install_service_refuses_while_a_terminal_run_holds_the_lock(
+    app_config: AppConfig,
+    repo_root: Path,
+    keychain: SecretStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    keychain.set(SecretName.TELEGRAM_BOT_TOKEN, TELEGRAM_TOKEN)
+    link_telegram(app_config)
+    monkeypatch.setattr(profile_commands, "install", lambda *a: pytest.fail("must not install"))
+    with hold_run_lock(repo_root / "profiles", "test-user"):
+        assert run_cli(repo_root, "install-service") == 78
+    assert "running in a terminal" in capsys.readouterr().err
 
 
 def test_uninstall_service_when_not_installed(
@@ -551,7 +568,7 @@ def test_failed_install_removes_the_plist_and_reports_without_a_traceback(
         path.write_bytes(content)
         raise OSError("disk full")
 
-    monkeypatch.setattr(cli, "install", write_then_fail)
+    monkeypatch.setattr(profile_commands, "install", write_then_fail)
 
     assert run_cli(repo_root, "install-service") == 1
 

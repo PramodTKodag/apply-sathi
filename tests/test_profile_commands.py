@@ -1,13 +1,27 @@
 """`profile create` and `profile list`. Everything here is fake data."""
 
+import plistlib
+import shutil
 from pathlib import Path
 
 import pytest
 
-from apply_sathi.config import AppConfig
-from apply_sathi.profile_commands import profile_create, profile_list, summarize_profile
+from apply_sathi import profile_commands
+from apply_sathi.config import AppConfig, load_config
+from apply_sathi.keychain import SecretName, SecretStore
+from apply_sathi.launch_agent import plist_path
+from apply_sathi.profile_commands import (
+    profile_create,
+    profile_list,
+    profile_use,
+    summarize_profile,
+)
+from apply_sathi.profiles import read_active
+from apply_sathi.run_lock import hold_run_lock
 from apply_sathi.runtime import open_store
 from apply_sathi.store import JobStatus, NewJob, Store
+from fakes import TELEGRAM_TOKEN, link_telegram
+from test_keychain import MemoryKeyring
 from test_profiles import make_repo
 
 
@@ -117,3 +131,140 @@ def test_profile_list_with_no_profiles_says_how_to_start(
 ) -> None:
     assert profile_list(tmp_path) == 0
     assert "apply-sathi profile create <id>" in capsys.readouterr().out
+
+
+@pytest.fixture
+def two_ready_profiles(
+    app_config: AppConfig, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> MemoryKeyring:
+    """test-user (active) and beta, both ready: config, resume, token, Telegram linked."""
+    beta = repo_root / "profiles" / "beta"
+    shutil.copytree(app_config.root, beta)  # same synthetic config; separate DB, data, logs
+    backend = MemoryKeyring()
+    for profile_id in ("test-user", "beta"):
+        SecretStore(profile_id, backend).set(SecretName.TELEGRAM_BOT_TOKEN, TELEGRAM_TOKEN)
+        link_telegram(load_config(repo_root / "profiles" / profile_id))
+    monkeypatch.setenv("HOME", str(repo_root / "home"))
+    return backend
+
+
+def test_use_switches_after_confirming_and_shows_the_old_queue(
+    two_ready_profiles: MemoryKeyring, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = open_store(load_config(repo_root / "profiles" / "test-user"))
+    try:
+        _insert_job_with_status(store, "1", JobStatus.APPROVED)
+    finally:
+        store.close()
+    prompts: list[str] = []
+
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: prompts.append(prompt) or "y",
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+
+    assert code == 0
+    assert read_active(repo_root) == "beta"
+    out = capsys.readouterr().out
+    assert "test-user still has 0 job(s) waiting for approval and 1 approved" in out
+    assert prompts == ["Switch from test-user to beta? [y/N] "]
+
+
+def test_use_keeps_the_old_profile_when_not_confirmed(
+    two_ready_profiles: MemoryKeyring, repo_root: Path
+) -> None:
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: "n",
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+    assert code == 1
+    assert read_active(repo_root) == "test-user"
+
+
+def test_use_refuses_a_profile_that_is_not_ready(
+    app_config: AppConfig, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copytree(app_config.root, repo_root / "profiles" / "beta")  # no token, not linked
+
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: pytest.fail("must not ask"),
+        secrets_factory=lambda pid: SecretStore(pid, MemoryKeyring()),
+    )
+
+    assert code == 78
+    assert read_active(repo_root) == "test-user"
+    err = capsys.readouterr().err
+    assert "apply-sathi secrets set telegram --profile beta" in err
+    assert "apply-sathi telegram link --profile beta" in err
+
+
+def test_use_refuses_while_a_terminal_run_holds_the_lock(
+    two_ready_profiles: MemoryKeyring, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with hold_run_lock(repo_root / "profiles", "test-user"):
+        code = profile_use(
+            repo_root,
+            "beta",
+            ask=lambda prompt: "y",
+            secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+        )
+    assert code == 78
+    assert read_active(repo_root) == "test-user"
+    assert "running in a terminal for test-user" in capsys.readouterr().err
+
+
+def test_use_restarts_an_installed_service_for_the_new_profile(
+    two_ready_profiles: MemoryKeyring, repo_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plist = plist_path(repo_root / "home")
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"old")
+    installed: dict[str, bytes] = {}
+    monkeypatch.setattr(
+        profile_commands, "install", lambda data, path: installed.update(plist=data)
+    )
+
+    with hold_run_lock(repo_root / "profiles", "test-user"):  # the running service holds it
+        code = profile_use(
+            repo_root,
+            "beta",
+            ask=lambda prompt: "y",
+            secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+        )
+
+    assert code == 0
+    args = plistlib.loads(installed["plist"])["ProgramArguments"]
+    assert args[-2:] == ["--profile", "beta"]
+
+
+def test_use_of_the_active_profile_is_a_no_op(
+    two_ready_profiles: MemoryKeyring, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = profile_use(
+        repo_root,
+        "test-user",
+        ask=lambda prompt: pytest.fail("must not ask"),
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+    assert code == 0
+    assert "already the active profile" in capsys.readouterr().out
+
+
+def test_use_with_no_active_profile_does_not_ask(
+    two_ready_profiles: MemoryKeyring, repo_root: Path
+) -> None:
+    (repo_root / "profiles" / "active").unlink()
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: pytest.fail("must not ask"),
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+    assert code == 0
+    assert read_active(repo_root) == "beta"

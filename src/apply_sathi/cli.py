@@ -2,12 +2,10 @@
 
 import argparse
 import asyncio
-import contextlib
 import getpass
 import logging
 import os
 import signal
-import subprocess
 import sys
 import unicodedata
 from collections.abc import Callable
@@ -18,7 +16,7 @@ from telegram import Bot
 from telegram.error import Conflict, InvalidToken, TelegramError
 
 from apply_sathi import __version__
-from apply_sathi.browser import TargetClosedError, ensure_private_dir, open_browser_profile
+from apply_sathi.browser import TargetClosedError, open_browser_profile
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
     AppConfig,
@@ -34,11 +32,16 @@ from apply_sathi.keychain import (
     secret_set_command,
     shape_warning,
 )
-from apply_sathi.launch_agent import install, plist_path, render_plist, uninstall
+from apply_sathi.launch_agent import plist_path, uninstall
 from apply_sathi.logging_setup import RedactingFilter, setup_logging
 from apply_sathi.portals.base import PageLayoutChanged, PortalBlocked
 from apply_sathi.portals.registry import build_portal
-from apply_sathi.profile_commands import profile_create, profile_list
+from apply_sathi.profile_commands import (
+    install_launch_agent,
+    profile_create,
+    profile_list,
+    profile_use,
+)
 from apply_sathi.profiles import ProfileError, profile_root, profiles_dir, resolve_profile
 from apply_sathi.run_lock import RunLockBusy, hold_run_lock
 from apply_sathi.runtime import (
@@ -46,7 +49,6 @@ from apply_sathi.runtime import (
     check_report,
     open_store,
     run_service,
-    startup_problems,
     status_lines,
 )
 from apply_sathi.store import Setting
@@ -95,6 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
         "profile_id", metavar="ID"
     )
     profile_commands.add_parser("list", help="show every profile and its queue")
+    profile_commands.add_parser("use", help="switch the bot to a profile").add_argument(
+        "profile_id", metavar="ID"
+    )
     secrets = commands.add_parser("secrets", help="manage Keychain secrets")
     secrets_commands = secrets.add_subparsers(dest="secrets_command", required=True)
     secrets_set = secrets_commands.add_parser(
@@ -144,6 +149,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
     if args.command == "profile":
         if args.profile_command == "create":
             return profile_create(repo_root, args.profile_id)
+        if args.profile_command == "use":
+            return profile_use(repo_root, args.profile_id)
         return profile_list(repo_root)
     if args.command == "uninstall-service":
         return _uninstall_service()
@@ -169,7 +176,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
         "check": lambda: _check(config, secrets),
         "dry-run": lambda: _service(config, secrets, redactor, dry_run=True),
         "run": lambda: _service(config, secrets, redactor, dry_run=False),
-        "install-service": lambda: _install_service(config, secrets),
+        "install-service": lambda: install_launch_agent(repo_root, config, secrets),
         "status": lambda: _status(config),
     }
     if args.command not in LOCKED_COMMANDS:
@@ -394,41 +401,6 @@ async def _service_until_signalled(
 def _request_stop(stop: asyncio.Event, signal_number: signal.Signals) -> None:
     logger.info("stop requested (%s); finishing the current step", signal_number.name)
     stop.set()
-
-
-def _install_service(config: AppConfig, secrets: SecretStore) -> int:
-    store = open_store(config)
-    try:
-        problems = startup_problems(config, secrets, store, dry_run=False)
-    finally:
-        store.close()
-    if problems:
-        print("Finish setup first:\n" + "\n".join(f"- {p}" for p in problems), file=sys.stderr)
-        return EX_CONFIG
-    log_dir = config.data_dir / "logs"
-    ensure_private_dir(log_dir)  # launchd fails to start the job if its log folder is missing
-    path = plist_path(Path.home())
-    plist = render_plist(
-        python=Path(sys.executable),
-        project_root=config.root,
-        path_env=os.environ.get("PATH", "/usr/bin:/bin"),
-        log_dir=log_dir,
-    )
-    try:
-        install(plist, path)
-    except (subprocess.CalledProcessError, OSError) as exc:
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)  # do not leave a half-installed agent behind
-        reason = (
-            f"launchctl failed (exit {exc.returncode})"
-            if isinstance(exc, subprocess.CalledProcessError)
-            else str(exc)
-        )
-        logger.error("service install failed: %s", reason)
-        print(f"Could not install the service: {reason}.", file=sys.stderr)
-        return EX_FAILED
-    print(f"Installed and started: {path}")
-    return EX_OK
 
 
 def _uninstall_service() -> int:
