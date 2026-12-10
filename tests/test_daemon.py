@@ -2,7 +2,7 @@ import asyncio
 import logging
 import random
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +23,7 @@ from apply_sathi.claude.backend import (
 )
 from apply_sathi.config import AppConfig
 from apply_sathi.daemon import MAX_APPLY_ATTEMPTS, MAX_QUESTIONS_PER_APPLY, Daemon
+from apply_sathi.eligibility import NO_ELIGIBILITY_RULES
 from apply_sathi.portals.base import (
     ApplyStartOutcome,
     ApplyType,
@@ -66,17 +67,27 @@ def card(job_id: str, title: str = "Senior Backend Engineer") -> JobCard:
     )
 
 
-def detail(job_card: JobCard, apply_type: ApplyType = ApplyType.EASY) -> JobDetail:
+def detail(
+    job_card: JobCard,
+    apply_type: ApplyType = ApplyType.EASY,
+    *,
+    description: str = "Build Python APIs.",
+) -> JobDetail:
     return JobDetail(
         card=job_card,
-        description="Build Python APIs.",
+        description=description,
         employment_text="Full Time, Permanent",
         apply_type=apply_type,
     )
 
 
-def fit(score: int) -> dict[str, Any]:
+def eligibility(**rules: object) -> dict[str, Any]:
+    return NO_ELIGIBILITY_RULES.model_dump() | rules
+
+
+def fit(score: int, rules: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
+        "eligibility": rules or eligibility(),
         "score": score,
         "track": "Senior backend engineer",
         "fits": ["Stack: Python, on your profile"],
@@ -237,6 +248,12 @@ def tweak(config: AppConfig, section: str, **values: object) -> AppConfig:
     return config.model_copy(update={"search": search.model_copy(update={section: updated})})
 
 
+def with_facts(config: AppConfig, **values: object) -> AppConfig:
+    profile = config.profile
+    facts = profile.facts.model_copy(update=values)
+    return config.model_copy(update={"profile": profile.model_copy(update={"facts": facts})})
+
+
 MIDDAY = ist(11, 30)
 
 
@@ -339,6 +356,33 @@ def statuses(store: Store) -> dict[str, JobStatus]:
 # ---- search and scoring ----------------------------------------------------------------------
 
 
+async def test_a_job_asking_for_a_fee_is_skipped_before_claude(app_config: AppConfig) -> None:
+    job_card = card("1")
+    description = "Pay a registration fee of Rs 499 before the interview."
+    portal = FakePortal(cards=[job_card], details={"1": detail(job_card, description=description)})
+    h = harness(app_config, portal)
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.SKIPPED_FILTERED}
+    assert h.store.get_job(1).status_reason == "asks for a fee"
+    assert h.claude.requests == []
+
+
+async def test_a_job_asking_far_more_experience_is_skipped_from_its_card(
+    app_config: AppConfig,
+) -> None:
+    far = replace(card("1"), experience_text="9-14 Yrs")
+    portal = FakePortal(cards=[far], details={"1": detail(far)})
+    h = harness(app_config, portal)
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.SKIPPED_FILTERED}
+    assert h.store.get_job(1).status_reason == "asks 9+ years (you have 5)"
+    assert portal.opened == []
+
+
 async def test_search_opens_the_url_with_the_salary_range(app_config: AppConfig) -> None:
     portal = FakePortal()
     h = harness(app_config, portal)
@@ -381,6 +425,77 @@ async def test_search_filters_scores_and_asks_for_approval(app_config: AppConfig
     assert "🟡 1 waiting for you" in counter.text
     assert counter.silent
     assert h.sender.pins == [counter.message_id]
+
+
+FEE_DESCRIPTION = "Build Python APIs. Candidates must deposit Rs 5000 before onboarding."
+FEE_RULES = eligibility(fee_requested={"quote": "must deposit Rs 5000"})
+
+
+def one_job_portal(description: str) -> FakePortal:
+    job_card = card("1")
+    return FakePortal(cards=[job_card], details={"1": detail(job_card, description=description)})
+
+
+async def test_eligibility_skip_comes_from_the_final_scoring_call(app_config: AppConfig) -> None:
+    portal = one_job_portal("Build Python APIs. No active backlogs allowed.")
+    h = harness(with_facts(app_config, active_backlogs=2), portal)
+    no_backlogs = eligibility(
+        max_active_backlogs={"quote": "No active backlogs allowed", "value": 0}
+    )
+    h.claude.queue(fit(80), fit(85, no_backlogs))
+
+    await h.daemon.search_and_score()
+
+    job = h.store.get_job(1)
+    assert job.status is JobStatus.SKIPPED_FILTERED
+    assert job.status_reason == "allows 0 active backlogs (you have 2)"
+    assert job.final_score is None
+
+
+async def test_a_shortlisted_job_ignores_the_first_pass_eligibility(
+    app_config: AppConfig,
+) -> None:
+    h = harness(app_config, one_job_portal(FEE_DESCRIPTION))
+    h.claude.queue(fit(80, FEE_RULES), fit(85))
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.PENDING_APPROVAL}
+
+
+async def test_a_first_pass_only_job_uses_its_own_eligibility(app_config: AppConfig) -> None:
+    h = harness(app_config, one_job_portal(FEE_DESCRIPTION))
+    h.claude.queue(fit(40, FEE_RULES))
+
+    await h.daemon.search_and_score()
+
+    job = h.store.get_job(1)
+    assert job.status is JobStatus.SKIPPED_FILTERED
+    assert job.status_reason == "asks for a fee"
+
+
+async def test_an_eligibility_item_not_quoted_from_the_job_is_ignored(
+    app_config: AppConfig,
+) -> None:
+    h = harness(app_config, one_job_portal("Build Python APIs."))
+    h.claude.queue(fit(80), fit(85, FEE_RULES))
+
+    await h.daemon.search_and_score()
+
+    assert statuses(h.store) == {"1": JobStatus.PENDING_APPROVAL}
+
+
+async def test_eligibility_checks_are_stored_and_shown_on_the_card(app_config: AppConfig) -> None:
+    h = harness(app_config, one_job_portal("Build Python APIs. A 24-month service bond applies."))
+    bond = eligibility(bond={"quote": "24-month service bond", "months": 24, "penalty_text": None})
+    h.claude.queue(fit(80), fit(85, bond))
+
+    await h.daemon.search_and_score()
+
+    job = h.store.get_job(1)
+    assert job.status is JobStatus.PENDING_APPROVAL
+    assert job.eligibility_checks == ("⚠️ Bond: 24 months",)
+    assert "\nCheck: ⚠️ Bond: 24 months\n" in h.sender.sent[0].text
 
 
 async def test_known_jobs_are_not_opened_or_scored_again(app_config: AppConfig) -> None:

@@ -4,8 +4,9 @@ reviewed: false
 resume_path: ./Resume.pdf
 
 facts:
+  work_status: experienced      # experienced | fresher (no full-time job yet)
   total_experience_years: 5
-  current_ctc_lpa:              # e.g. 12 (lakhs per annum); required before `run`
+  current_ctc_lpa:              # e.g. 12 (lakhs per annum); required before `run`; 0 only for a fresher
   expected_ctc_lpa:             # e.g. 16; required before `run`; the single number always given
   expected_ctc_range_lpa:       # optional, e.g. [15, 20]; used only when a range is asked
   notice_period_days: 30
@@ -18,10 +19,39 @@ facts:
   willing_to_relocate: true
   work_modes: [remote, hybrid, onsite]
   highest_education: "B.E. Computer Engineering"
+  active_backlogs:              # e.g. 0; required for a fresher
+  education_gap_years:          # optional, e.g. 0 or 1
+  education: []                 # required for a fresher (a graduation entry); see the example below
   skill_years:                  # years of hands-on use per skill; keys are lower-case
     python: 5
     django: 3
   extra: {}                     # any other fact, e.g. github: "https://github.com/you"
+
+# Fresher example: replace the matching keys under facts with these lines, without the "# ".
+# level: post_graduation | graduation | diploma | class_12 | class_10 (each once).
+# score: as printed on your marksheet; scale: percent | cgpa_10 | cgpa_4.
+# percentage: only if your marksheet or university prints one; the bot never converts CGPA.
+# fresher-example-start
+#   work_status: fresher
+#   total_experience_years: 0
+#   current_ctc_lpa: 0
+#   notice_period_days: 0
+#   active_backlogs: 0
+#   education_gap_years: 0
+#   education:
+#     - level: graduation
+#       degree: B.Tech
+#       stream: Computer Science
+#       passing_year: 2026
+#       score: {value: 8.2, scale: cgpa_10}
+#       percentage: 76.5
+#     - level: class_12
+#       passing_year: 2022
+#       score: {value: 88, scale: percent}
+#     - level: class_10
+#       passing_year: 2020
+#       score: {value: 91, scale: percent}
+# fresher-example-end
 
 # Fact keys never sent to Claude; the bot may fill them on portal forms from your profile.
 # Keys look like: current_ctc_lpa, skill_years.python, extra.github

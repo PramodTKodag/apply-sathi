@@ -1,11 +1,14 @@
+import sqlite3
 import stat
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from apply_sathi.store import (
+    _SCHEMA,
     InvalidTransition,
     JobNotFound,
     JobStatus,
@@ -399,3 +402,57 @@ def test_open_creates_owner_only_files(tmp_path: Path) -> None:
     store.close()
     assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(db_path.parent.stat().st_mode) == 0o700
+
+
+def test_record_score_keeps_eligibility_checks(store: Store) -> None:
+    job_id = store.add_job(make_job())
+    store.record_score(
+        job_id,
+        final_score=80,
+        track="T",
+        fits=["r"],
+        mismatches=[],
+        not_stated=[],
+        verdict="",
+        eligibility_checks=["Degree: B.Tech only", "⚠️ Bond: 24 months"],
+    )
+    assert store.get_job(job_id).eligibility_checks == ("Degree: B.Tech only", "⚠️ Bond: 24 months")
+
+
+def test_record_score_without_checks_stores_none(store: Store) -> None:
+    job_id = store.add_job(make_job())
+    store.record_score(
+        job_id, final_score=80, track="T", fits=["r"], mismatches=[], not_stated=[], verdict=""
+    )
+    assert store.get_job(job_id).eligibility_checks == ()
+
+
+def test_open_adds_eligibility_checks_to_an_older_database_and_keeps_its_rows(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "data" / "apply-sathi.db"
+    db_path.parent.mkdir(mode=0o700)
+    old_schema = _SCHEMA.replace("    eligibility_checks TEXT NOT NULL DEFAULT '[]',\n", "")
+    assert old_schema != _SCHEMA
+    with closing(sqlite3.connect(db_path)) as old:
+        old.executescript(old_schema)
+        old.execute(
+            "INSERT INTO jobs (portal, portal_job_id, url, title, company, location, "
+            "experience_text, salary_text, employment_text, description, apply_type, status, "
+            "verdict, discovered_at, updated_at) VALUES ('naukri', '101', "
+            "'https://www.naukri.com/job-listings-backend-engineer-acme-101', "
+            "'Backend Engineer', 'Acme Corp', 'Hyderabad', '5-10 Yrs', '', '', 'Build APIs.', "
+            "'easy', 'scored', 'Kept verdict', '2026-12-01T10:00:00+00:00', "
+            "'2026-12-01T10:00:00+00:00')"
+        )
+        old.commit()
+    for _ in range(2):  # the second open finds the column already there
+        store = Store.open(db_path)
+        job = store.get_job(1)
+        store.close()
+        assert (job.title, job.verdict, job.status) == (
+            "Backend Engineer",
+            "Kept verdict",
+            JobStatus.SCORED,
+        )
+        assert job.eligibility_checks == ()

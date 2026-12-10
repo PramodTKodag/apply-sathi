@@ -22,6 +22,7 @@ filters:
     min: 15                          # skip jobs whose listed salary tops out below this
     max: 50                          # only narrows the Naukri search; never skips a job
   senior_min_years: 6                # untitled roles count as senior when minimum experience >= this
+  max_experience_gap_years: 1        # skip jobs whose minimum experience is above yours + this; -1 = off
   exclude_companies: []
 
 claude:

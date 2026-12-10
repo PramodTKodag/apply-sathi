@@ -23,6 +23,7 @@ from apply_sathi.claude.backend import (
     ClaudeUsageLimited,
 )
 from apply_sathi.config import AppConfig
+from apply_sathi.eligibility import assess_eligibility
 from apply_sathi.filtering import apply_filters
 from apply_sathi.portals.base import (
     ApplyStartOutcome,
@@ -270,6 +271,8 @@ class Daemon:
                 experience_text=card.experience_text,
                 salary_text=card.salary_text,
                 employment_text="",
+                description="",
+                total_experience_years=self._config.profile.facts.total_experience_years,
                 filters=filters,
             )
             if not early.passed:
@@ -312,6 +315,8 @@ class Daemon:
             experience_text=card.experience_text,
             salary_text=card.salary_text,
             employment_text=detail.employment_text,
+            description=detail.description,
+            total_experience_years=self._config.profile.facts.total_experience_years,
             filters=self._config.search.filters,
         )
         if not decision.passed:
@@ -344,6 +349,19 @@ class Daemon:
                     f"Fix the Claude sign-in first, then resume: {RESUME_COMMAND}",
                 )
                 break
+            eligibility = assess_eligibility(
+                assessment.eligibility, job.description, self._config.profile.facts
+            )
+            if eligibility.skip_reasons:
+                logger.info(
+                    "job %s: skipped on %d eligibility rule(s)",
+                    job.id,
+                    len(eligibility.skip_reasons),
+                )
+                self._store.transition(
+                    job.id, JobStatus.SKIPPED_FILTERED, "; ".join(eligibility.skip_reasons)
+                )
+                continue
             self._store.record_score(
                 job.id,
                 final_score=assessment.score,
@@ -352,6 +370,7 @@ class Daemon:
                 mismatches=assessment.mismatches,
                 not_stated=assessment.not_stated,
                 verdict=assessment.verdict,
+                eligibility_checks=eligibility.checks,
             )
             scored.append(job.id)
             if assessment.score < threshold:

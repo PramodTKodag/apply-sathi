@@ -37,6 +37,11 @@ def format_number(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
 
 
+def format_count(value: float, unit: str) -> str:
+    """Render 1 and "year" as "1 year", and 0 or 1.5 as "0 years" or "1.5 years"."""
+    return f"{format_number(value)} {unit}{'' if value == 1 else 's'}"
+
+
 def _format_fact(value: object) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
@@ -51,6 +56,19 @@ class _Strict(BaseModel):
 
 WorkMode = Literal["remote", "hybrid", "onsite"]
 FactValue = str | int | float | bool
+WorkStatus = Literal["fresher", "experienced"]
+EducationLevel = Literal["post_graduation", "graduation", "diploma", "class_12", "class_10"]
+ScoreScale = Literal["percent", "cgpa_10", "cgpa_4"]
+SCALE_MAXIMUM: dict[ScoreScale, float] = {"percent": 100, "cgpa_10": 10, "cgpa_4": 4}
+EDUCATION_LEVEL_LABELS: dict[EducationLevel, str] = {
+    "post_graduation": "post-graduation",
+    "graduation": "graduation",
+    "diploma": "diploma",
+    "class_12": "class 12",
+    "class_10": "class 10",
+}
+# School levels have no degree name; every other level needs one.
+SCHOOL_LEVELS: frozenset[EducationLevel] = frozenset({"class_12", "class_10"})
 
 
 class PreferredLocation(_Strict):
@@ -58,9 +76,55 @@ class PreferredLocation(_Strict):
     priority: int = Field(ge=1)
 
 
+class EducationScore(_Strict):
+    """A mark exactly as the marksheet prints it, on its own scale."""
+
+    value: float = Field(ge=0)
+    scale: ScoreScale
+
+    @model_validator(mode="after")
+    def _value_fits_its_scale(self) -> EducationScore:
+        maximum = SCALE_MAXIMUM[self.scale]
+        if self.value > maximum:
+            raise ValueError(
+                f"value {format_number(self.value)} is above the {self.scale} maximum of "
+                f"{format_number(maximum)}"
+            )
+        return self
+
+
+class EducationEntry(_Strict):
+    level: EducationLevel
+    degree: str | None = Field(default=None, min_length=1)
+    stream: str | None = Field(default=None, min_length=1)
+    passing_year: int = Field(ge=1980, le=2100)
+    score: EducationScore
+    # Only the figure printed on the marksheet or made by the university's own formula.
+    percentage: float | None = Field(default=None, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _degree_named_above_school(self) -> EducationEntry:
+        if self.degree is None and self.level not in SCHOOL_LEVELS:
+            raise ValueError(f"degree is required for {self.level}")
+        return self
+
+    def score_on(self, scale: ScoreScale) -> float | None:
+        """This entry's figure on `scale`: the score itself, or the stored percentage.
+
+        Never converted: a CGPA has no percentage unless one is stored.
+        """
+        if self.score.scale == scale:
+            return self.score.value
+        if scale == "percent":
+            return self.percentage
+        return None
+
+
 class Facts(_Strict):
+    work_status: WorkStatus = "experienced"
     total_experience_years: float = Field(ge=0, le=60)
-    current_ctc_lpa: float | None = Field(default=None, gt=0)
+    # 0 only for a fresher; see _zero_ctc_only_for_freshers.
+    current_ctc_lpa: float | None = Field(default=None, ge=0)
     expected_ctc_lpa: float | None = Field(default=None, gt=0)
     expected_ctc_range_lpa: tuple[float, float] | None = None
     notice_period_days: int = Field(ge=0, le=365)
@@ -70,6 +134,9 @@ class Facts(_Strict):
     willing_to_relocate: bool = False
     work_modes: list[WorkMode] = Field(default_factory=list)
     highest_education: str = ""
+    active_backlogs: int | None = Field(default=None, ge=0)
+    education_gap_years: float | None = Field(default=None, ge=0)
+    education: list[EducationEntry] = Field(default_factory=list)
     skill_years: dict[str, float] = Field(default_factory=dict)
     extra: dict[str, FactValue] = Field(default_factory=dict)
 
@@ -89,6 +156,24 @@ class Facts(_Strict):
             raise ValueError(f"duplicate preferred location: {', '.join(duplicates)}")
         return value
 
+    @field_validator("education")
+    @classmethod
+    def _one_entry_per_level(cls, value: list[EducationEntry]) -> list[EducationEntry]:
+        levels = [entry.level for entry in value]
+        duplicates = sorted({level for level in levels if levels.count(level) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate education level: {', '.join(duplicates)}")
+        return value
+
+    @model_validator(mode="after")
+    def _zero_ctc_only_for_freshers(self) -> Facts:
+        if self.current_ctc_lpa == 0 and self.work_status != "fresher":
+            raise ValueError("current_ctc_lpa can be 0 only when work_status is fresher")
+        return self
+
+    def education_entry(self, level: EducationLevel) -> EducationEntry | None:
+        return next((entry for entry in self.education if entry.level == level), None)
+
     def known_keys(self) -> set[str]:
         scalar = {name for name in type(self).model_fields if name not in _NESTED_FACTS}
         nested = {f"skill_years.{key}" for key in self.skill_years}
@@ -102,7 +187,8 @@ class Facts(_Strict):
             if name in _NESTED_FACTS:
                 for sub_key, sub_value in value.items():
                     flat[f"{name}.{sub_key}"] = sub_value
-            elif value is not None:
+            # Leave out an empty education list, so a profile without one sends what it did.
+            elif value is not None and not (name == "education" and not value):
                 flat[name] = value
         return flat
 
@@ -131,12 +217,36 @@ class Profile(_Strict):
             if key not in flat:
                 continue
             value = flat[key]
+            if key == "current_ctc_lpa" and value == 0:
+                continue  # a fresher's zero CTC is no secret, and "0" is in many plain answers
             if key == "preferred_locations":
                 elements = [location.name for location in self.facts.preferred_locations]
+            elif key == "education":
+                # Only the figures; the degree and stream names are in never_disclosed_words.
+                elements = [
+                    item
+                    for entry in self.facts.education
+                    for item in (entry.passing_year, entry.score.value, entry.percentage)
+                ]
             else:
                 elements = value if isinstance(value, list | tuple) else [value]
             values.extend(_format_fact(item) for item in elements if item is not None)
         return values
+
+    def never_disclosed_words(self) -> list[str]:
+        """Hidden degree and stream names, to be matched as whole words only.
+
+        A stream such as "IT" would otherwise be found inside "with". Every other hidden
+        text value is in never_disclosed_values and is matched anywhere in an answer.
+        """
+        if "education" not in self.never_disclose:
+            return []
+        return [
+            name
+            for entry in self.facts.education
+            for name in (entry.degree, entry.stream)
+            if name is not None
+        ]
 
 
 class PortalConfig(_Strict):
@@ -152,6 +262,10 @@ class RoleTrack(_Strict):
     description: str = Field(min_length=1)
 
 
+# The max_experience_gap_years value that turns the gap filter off.
+EXPERIENCE_GAP_DISABLED = -1
+
+
 class Filters(_Strict):
     min_seniority: Literal["senior", "mid", "any"] = "senior"
     employment_types: list[Literal["full_time", "contract", "internship"]] = Field(
@@ -159,7 +273,16 @@ class Filters(_Strict):
     )
     salary_lpa: SalaryRange
     senior_min_years: float = Field(default=6, ge=0)
+    # Skip a job whose minimum experience is above your years plus this many.
+    max_experience_gap_years: float = 1
     exclude_companies: list[str] = Field(default_factory=list)
+
+    @field_validator("max_experience_gap_years")
+    @classmethod
+    def _gap_is_off_or_non_negative(cls, value: float) -> float:
+        if value < 0 and value != EXPERIENCE_GAP_DISABLED:
+            raise ValueError("use -1 to turn the filter off, or 0 or more years")
+        return value
 
 
 class ClaudeCodeConfig(_Strict):
@@ -333,6 +456,25 @@ def dry_run_problems(config: AppConfig) -> list[str]:
     return problems
 
 
+def _fresher_problems(facts: Facts, filters: Filters) -> list[str]:
+    problems = []
+    if facts.current_ctc_lpa is not None and facts.current_ctc_lpa != 0:
+        problems.append("profile.yaml: facts.current_ctc_lpa must be 0 for a fresher")
+    graduation = facts.education_entry("graduation")
+    if graduation is None:
+        problems.append("profile.yaml: facts.education needs a graduation entry")
+    elif graduation.stream is None:
+        problems.append("profile.yaml: facts.education graduation entry needs a stream")
+    if facts.active_backlogs is None:
+        problems.append("profile.yaml: facts.active_backlogs is empty")
+    if filters.min_seniority == "senior":
+        problems.append(
+            "search.yaml: set filters.min_seniority to any (or mid) for a fresher; "
+            "senior skips most fresher jobs"
+        )
+    return problems
+
+
 def run_readiness_problems(config: AppConfig) -> list[str]:
     problems = []
     facts = config.profile.facts
@@ -342,4 +484,6 @@ def run_readiness_problems(config: AppConfig) -> list[str]:
         problems.append("profile.yaml: facts.current_ctc_lpa is empty")
     if facts.expected_ctc_lpa is None:
         problems.append("profile.yaml: facts.expected_ctc_lpa is empty")
+    if facts.work_status == "fresher":
+        problems.extend(_fresher_problems(facts, config.search.filters))
     return problems + dry_run_problems(config)

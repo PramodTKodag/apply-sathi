@@ -67,6 +67,7 @@ def job_record(**overrides: object) -> JobRecord:
         "mismatches": (),
         "not_stated": (),
         "verdict": "",
+        "eligibility_checks": (),
         "telegram_message_id": None,
         "approval_sent_at": None,
         "apply_attempts": 0,

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from apply_sathi.claude.backend import ClaudeBackend, ClaudeRequest, encode_untrusted
 from apply_sathi.config import AppConfig, RoleTrack
+from apply_sathi.eligibility import NO_ELIGIBILITY_RULES, Eligibility
 from apply_sathi.store import JobRecord, NotStatedFact
 
 NO_TRACK = "none"
@@ -18,6 +19,8 @@ MAX_MISMATCHES = 2
 MAX_NOTE_ITEM_CHARS = 80
 MAX_VERDICT_CHARS = 120
 MAX_DESCRIPTION_CHARS = 12_000
+# Room for the eligibility object as well as the card notes.
+MAX_SCORING_OUTPUT_TOKENS = 1500
 
 NOT_STATED_FACTS: tuple[NotStatedFact, ...] = get_args(NotStatedFact)
 
@@ -41,6 +44,16 @@ unless the job is remote.
 
 <rules>
 - The job page and the profile below are your only sources.
+- eligibility: the hard requirements the job page sets for applicants: accepted batch or
+  passing years, minimum marks per education level, degree or stream rules, a limit on
+  active backlogs, a limit on education gap years, a service bond and any fee asked of
+  applicants. Each item's quote is the exact words copied from the job description.
+  Leave a list empty or a value null when the page does not state it; never infer one.
+  Set fee_requested only when the job asks the candidate to pay money (registration,
+  training, deposit, joining, processing, kit, interview slot, or any pay-to-apply,
+  pay-to-interview or pay-to-join demand). Leave it null for negated or reassuring text
+  such as "no registration fee" or "we don't charge any fee", and for salary or "pay"
+  meaning compensation.
 - fits: 0 to 3 points, most important first. A fit needs support in both the job page
   and the profile.
 - mismatches: 0 to 2 points, most serious first. A mismatch needs a known fact on both sides:
@@ -58,6 +71,8 @@ unless the job is remote.
   "track". To refer to a target role, write "a role you target".
 </rules>"""
 
+_NO_RULES = NO_ELIGIBILITY_RULES.model_dump()
+
 # (job page, profile, expected output): a high fit, a middling fit and a low fit with no fits.
 _SCORING_EXAMPLES: tuple[tuple[str, str, dict[str, object]], ...] = (
     (
@@ -65,6 +80,7 @@ _SCORING_EXAMPLES: tuple[tuple[str, str, dict[str, object]], ...] = (
         "no salary given.",
         "8 years; Python and PostgreSQL; Hyderabad is the most wanted city.",
         {
+            "eligibility": _NO_RULES,
             "fits": [
                 "Level: senior role suits your 8 years",
                 "Stack: Python and PostgreSQL, both on your profile",
@@ -79,9 +95,11 @@ _SCORING_EXAMPLES: tuple[tuple[str, str, dict[str, object]], ...] = (
     ),
     (
         "Java Developer at an ad-tech firm, Kolkata, 5-9 years, Java and Spring; "
-        "no salary or work mode given.",
+        "a 24-month service bond; no salary or work mode given.",
         "7 years; Java and Spring; targets payments roles; accepts Kolkata.",
         {
+            "eligibility": _NO_RULES
+            | {"bond": {"quote": "24-month service bond", "months": 24, "penalty_text": None}},
             "fits": [
                 "Stack: Java and Spring, your main skills",
                 "Location: Kolkata, a city you accept",
@@ -97,6 +115,7 @@ _SCORING_EXAMPLES: tuple[tuple[str, str, dict[str, object]], ...] = (
         "Regional Sales Lead, Jaipur, on-site; no salary or experience range given.",
         "8 years as a backend engineer; wants Hyderabad or remote work.",
         {
+            "eligibility": _NO_RULES,
             "fits": [],
             "mismatches": [
                 "Role: sales lead, not an engineering role",
@@ -130,8 +149,16 @@ SCORING_INSTRUCTIONS = f"{_SCORING_RULES}\n\n{_render_examples()}\n\n{UNTRUSTED_
 
 
 class FitScore(BaseModel):
-    """Job-fit notes for a phone card: at most 3 fits and 2 mismatches, each at most 80
-    characters, then the track and score, then a verdict of at most 120 characters."""
+    """Eligibility rules the job page states, then job-fit notes for a phone card: at most
+    3 fits and 2 mismatches, each at most 80 characters, then the track and score, then a
+    verdict of at most 120 characters."""
+
+    eligibility: Eligibility = Field(
+        description=(
+            "Hard requirements the job page states for applicants, each with its exact quote. "
+            "Empty lists and nulls when the page states none."
+        )
+    )
 
     fits: list[str] = Field(
         description=(
@@ -166,6 +193,7 @@ class FitAssessment:
     mismatches: tuple[str, ...]
     not_stated: tuple[NotStatedFact, ...]
     verdict: str
+    eligibility: Eligibility
 
 
 def build_scoring_system_prompt(
@@ -273,7 +301,7 @@ class Scorer:
                 system_prompt=self._system_prompt,
                 untrusted_payload=job_payload(job),
                 response_model=FitScore,
-                max_output_tokens=600,
+                max_output_tokens=MAX_SCORING_OUTPUT_TOKENS,
             )
         )
         output = result.output
@@ -285,4 +313,5 @@ class Scorer:
             mismatches=clean_note_items(output.mismatches, MAX_MISMATCHES),
             not_stated=clean_not_stated(output.not_stated),
             verdict=clean_verdict(output.verdict),
+            eligibility=output.eligibility,
         )
