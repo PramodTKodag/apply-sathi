@@ -37,6 +37,11 @@ def format_number(value: float) -> str:
     return str(int(value)) if float(value).is_integer() else f"{value:g}"
 
 
+def format_count(value: float, unit: str) -> str:
+    """Render 1 and "year" as "1 year", and 0 or 1.5 as "0 years" or "1.5 years"."""
+    return f"{format_number(value)} {unit}{'' if value == 1 else 's'}"
+
+
 def _format_fact(value: object) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
@@ -182,6 +187,7 @@ class Facts(_Strict):
             if name in _NESTED_FACTS:
                 for sub_key, sub_value in value.items():
                     flat[f"{name}.{sub_key}"] = sub_value
+            # Leave out an empty education list, so a profile without one sends what it did.
             elif value is not None and not (name == "education" and not value):
                 flat[name] = value
         return flat
@@ -450,7 +456,7 @@ def dry_run_problems(config: AppConfig) -> list[str]:
     return problems
 
 
-def _fresher_problems(facts: Facts) -> list[str]:
+def _fresher_problems(facts: Facts, filters: Filters) -> list[str]:
     problems = []
     if facts.current_ctc_lpa is not None and facts.current_ctc_lpa != 0:
         problems.append("profile.yaml: facts.current_ctc_lpa must be 0 for a fresher")
@@ -461,6 +467,11 @@ def _fresher_problems(facts: Facts) -> list[str]:
         problems.append("profile.yaml: facts.education graduation entry needs a stream")
     if facts.active_backlogs is None:
         problems.append("profile.yaml: facts.active_backlogs is empty")
+    if filters.min_seniority == "senior":
+        problems.append(
+            "search.yaml: set filters.min_seniority to any (or mid) for a fresher; "
+            "senior skips most fresher jobs"
+        )
     return problems
 
 
@@ -474,5 +485,5 @@ def run_readiness_problems(config: AppConfig) -> list[str]:
     if facts.expected_ctc_lpa is None:
         problems.append("profile.yaml: facts.expected_ctc_lpa is empty")
     if facts.work_status == "fresher":
-        problems.extend(_fresher_problems(facts))
+        problems.extend(_fresher_problems(facts, config.search.filters))
     return problems + dry_run_problems(config)

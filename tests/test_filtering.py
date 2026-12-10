@@ -177,6 +177,7 @@ def test_gap_filter_rejects_negatives_other_than_minus_one(gap: float) -> None:
     [
         (1.5, "Senior Software Engineer", (False, "senior title (you have 1.5 years)")),
         (0, "Tech Lead", (False, "senior title (you have 0 years)")),
+        (1, "Tech Lead", (False, "senior title (you have 1 year)")),
         (0, "Engineering Manager", (False, "senior title (you have 0 years)")),
         (0, "Solutions Architect", (False, "senior title (you have 0 years)")),
         (2, "Senior Software Engineer", (True, "")),

@@ -12,6 +12,7 @@ from apply_sathi.config import (
     EducationEntry,
     EducationScore,
     dry_run_problems,
+    format_count,
     format_number,
     load_config,
     run_readiness_problems,
@@ -208,6 +209,13 @@ def test_format_number(value: float, text: str) -> None:
     assert format_number(value) == text
 
 
+@pytest.mark.parametrize(
+    ("value", "text"), [(0, "0 years"), (1, "1 year"), (1.0, "1 year"), (1.5, "1.5 years")]
+)
+def test_format_count(value: float, text: str) -> None:
+    assert format_count(value, "year") == text
+
+
 def test_playwright_browsers_dir_is_project_local() -> None:
     assert "/" not in PLAYWRIGHT_BROWSERS_DIRNAME
     assert PLAYWRIGHT_BROWSERS_DIRNAME.startswith(".")
@@ -245,8 +253,17 @@ def fresher_profile(data: dict[str, Any]) -> None:
     )
 
 
-def ready_root(make_project: Callable[..., Path], mutate: Callable[[dict[str, Any]], None]) -> Path:
-    root = make_project(mutate, ready_search)
+def fresher_search(data: dict[str, Any]) -> None:
+    ready_search(data)
+    data["filters"]["min_seniority"] = "any"
+
+
+def ready_root(
+    make_project: Callable[..., Path],
+    mutate: Callable[[dict[str, Any]], None],
+    search: Callable[[dict[str, Any]], None] = fresher_search,
+) -> Path:
+    root = make_project(mutate, search)
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4")
     return root
 
@@ -294,6 +311,35 @@ def test_fresher_readiness_names_each_gap(
 
     problems = run_readiness_problems(load_config(ready_root(make_project, mutate)))
     assert problems == [f"profile.yaml: {problem}"]
+
+
+FRESHER_SENIORITY_PROBLEM = (
+    "search.yaml: set filters.min_seniority to any (or mid) for a fresher; "
+    "senior skips most fresher jobs"
+)
+
+
+@pytest.mark.parametrize(
+    ("min_seniority", "problems"),
+    [("senior", [FRESHER_SENIORITY_PROBLEM]), ("mid", []), ("any", [])],
+)
+def test_fresher_readiness_checks_min_seniority(
+    make_project: Callable[..., Path], min_seniority: str, problems: list[str]
+) -> None:
+    def search(data: dict[str, Any]) -> None:
+        ready_search(data)
+        data["filters"]["min_seniority"] = min_seniority
+
+    config = load_config(ready_root(make_project, fresher_profile, search))
+    assert run_readiness_problems(config) == problems
+
+
+def test_senior_min_seniority_is_no_problem_for_an_experienced_user(
+    make_project: Callable[..., Path],
+) -> None:
+    config = load_config(ready_root(make_project, ready_profile, ready_search))
+    assert config.search.filters.min_seniority == "senior"
+    assert run_readiness_problems(config) == []
 
 
 def test_zero_current_ctc_is_only_for_freshers(make_project: Callable[..., Path]) -> None:

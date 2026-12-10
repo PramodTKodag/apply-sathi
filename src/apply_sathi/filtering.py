@@ -3,7 +3,12 @@
 import re
 from dataclasses import dataclass
 
-from apply_sathi.config import EXPERIENCE_GAP_DISABLED, Filters, format_number
+from apply_sathi.config import (
+    EXPERIENCE_GAP_DISABLED,
+    Filters,
+    format_count,
+    format_number,
+)
 
 _NUMBER = r"(\d+(?:\.\d+)?)"
 # Hyphen, en dash (U+2013), em dash (U+2014), or the word "to".
@@ -179,7 +184,9 @@ def apply_filters(
         return FilterDecision(False, f"below {filters.min_seniority} seniority")
     years = format_number(total_experience_years)
     if total_experience_years < EARLY_CAREER_YEARS and _SENIOR_TITLE.search(title):
-        return FilterDecision(False, f"senior title (you have {years} years)")
+        return FilterDecision(
+            False, f"senior title (you have {format_count(total_experience_years, 'year')})"
+        )
     gap = filters.max_experience_gap_years
     if (
         gap != EXPERIENCE_GAP_DISABLED

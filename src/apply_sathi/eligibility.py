@@ -20,6 +20,7 @@ from apply_sathi.config import (
     EducationLevel,
     Facts,
     ScoreScale,
+    format_count,
     format_number,
 )
 from apply_sathi.filtering import FEE_SKIP_REASON, mentions_negation, split_sentences
@@ -189,10 +190,6 @@ def _fee_is_negated(fee: FeeRequest, description: str) -> bool:
     return all(mentions_negation(sentence) for sentence in holding)
 
 
-def _plural(value: float, unit: str) -> str:
-    return f"{format_number(value)} {unit}{'' if value == 1 else 's'}"
-
-
 def _batch(batch_years: Sequence[BatchYear], facts: Facts) -> _Outcome:
     if not batch_years:
         return _NO_OUTCOME
@@ -235,7 +232,7 @@ def _backlogs(limit: BacklogLimit | None, facts: Facts) -> _Outcome:
         return _NO_OUTCOME
     if limit.value < 0:
         return None, "Backlogs: the job's limit is unclear; see the job page"
-    allowed = f"allows {_plural(limit.value, 'active backlog')}"
+    allowed = f"allows {format_count(limit.value, 'active backlog')}"
     if facts.active_backlogs is None:
         return None, f"Backlogs: job {allowed}; set active_backlogs in your profile"
     if facts.active_backlogs > limit.value:
@@ -248,7 +245,7 @@ def _education_gap(limit: GapLimit | None, facts: Facts) -> _Outcome:
         return _NO_OUTCOME
     if not (math.isfinite(limit.value) and limit.value >= 0):
         return None, "Education gap: the job's limit is unclear; see the job page"
-    allowed = f"allows an education gap of {_plural(limit.value, 'year')}"
+    allowed = f"allows an education gap of {format_count(limit.value, 'year')}"
     if facts.education_gap_years is None:
         return None, f"Education gap: job {allowed}; set education_gap_years in your profile"
     if facts.education_gap_years > limit.value:
@@ -259,7 +256,7 @@ def _education_gap(limit: GapLimit | None, facts: Facts) -> _Outcome:
 def _bond_check(bond: Bond) -> str:
     parts: list[str] = []
     if bond.months is not None and bond.months > 0:
-        parts.append(_plural(bond.months, "month"))
+        parts.append(format_count(bond.months, "month"))
     if bond.penalty_text is not None and bond.penalty_text.strip():
         parts.append(_one_line(bond.penalty_text))
     return f"⚠️ Bond: {', '.join(parts) or 'see the job page'}"

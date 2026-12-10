@@ -91,10 +91,14 @@ apply-sathi also works with 0-2 years of experience.
   converts CGPA to a percentage. `config/profile.example.yaml` has a commented example.
 - **Eligibility.** When a job states a batch, a marks cutoff, a backlog limit or a gap limit
   that you do not meet, it is skipped. Degree rules, service bonds and anything unclear
-  show as `Check:` lines on the approval card.
-- **Questions for you.** For a fresher, a marks, percentage or CGPA question that no rule
-  can answer, a backlog question that mixes active and past backlogs, and a degree or
-  stream question with an unclear level all come to you on Telegram.
+  show as `Check:` lines on the approval card. These `Check:` lines, and a fee skip found
+  by Claude, apply to experienced users too.
+- **Questions for you.** Once `education` is filled in, a marks, percentage or CGPA
+  question that no rule can answer, and a passing-year, degree or stream question with an
+  unclear level, come to you on Telegram. Once `active_backlogs` is filled in, a backlog
+  question that does not ask only about active ones, such as a plain "any backlogs?" or
+  one that mixes active and past backlogs, comes to you too. This holds for any work
+  status.
 - **Always your call.** Service bond or agreement questions, and declarations such as
   "I declare", "I certify", "I agree" or "I consent", always come to you on Telegram, for
   every user. A declaration is found in the question text or in an answer option written
