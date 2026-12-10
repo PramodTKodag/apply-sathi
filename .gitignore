@@ -1,6 +1,7 @@
 # Personal data — never commit
 *.pdf
 *.docx
+profiles/
 config/profile.yaml
 config/search.yaml
 data/

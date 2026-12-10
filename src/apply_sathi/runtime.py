@@ -25,16 +25,17 @@ from apply_sathi.claude.factory import CallCappedBackend, build_backend, verify_
 from apply_sathi.config import AppConfig, dry_run_problems, run_readiness_problems
 from apply_sathi.daemon import Daemon, failure_name, interrupted_apply_notice
 from apply_sathi.keychain import (
-    SET_COMMANDS,
     SecretName,
     SecretNotSet,
     SecretStore,
     SecretUnavailable,
+    secret_set_command,
 )
 from apply_sathi.launch_agent import plist_path
 from apply_sathi.logging_setup import RedactingFilter
 from apply_sathi.portals.base import PageLayoutChanged
 from apply_sathi.portals.registry import build_portal
+from apply_sathi.profiles import profile_command
 from apply_sathi.resume import ResumeError, extract_resume_text
 from apply_sathi.scoring import Scorer
 from apply_sathi.store import JobStatus, Setting, Store, utc_now
@@ -103,7 +104,7 @@ def _secret_problem(secrets: SecretStore, name: SecretName) -> str | None:
     try:
         secrets.get(name)
     except SecretNotSet:
-        return f"Keychain has no {name.value}: run `{SET_COMMANDS[name]}`"
+        return f"Keychain has no {name.value}: run `{secret_set_command(name, secrets.profile_id)}`"
     except SecretUnavailable:
         return (
             f"Keychain is locked or not answering for {name.value}: unlock the login keychain "
@@ -123,7 +124,9 @@ def startup_problems(
         if problem is not None:
             problems.append(problem)
     if linked_chat(store) is None:
-        problems.append("Telegram is not linked: run `apply-sathi telegram link`")
+        problems.append(
+            f"Telegram is not linked: run `{profile_command(config.profile_id, 'telegram link')}`"
+        )
     return problems
 
 
@@ -162,7 +165,10 @@ async def check_report(config: AppConfig, secrets: SecretStore) -> tuple[list[st
                     if await build_portal(name).is_logged_in(page):
                         lines.append(f"ok      logged in to {name}")
                     else:
-                        lines.append(f"MISSING login to {name}: run `apply-sathi login {name}`")
+                        lines.append(
+                            f"MISSING login to {name}: run "
+                            f"`{profile_command(config.profile_id, f'login {name}')}`"
+                        )
                         problems.append(name)
         except PlaywrightError as exc:
             lines.append(f"FAILED  browser profile: {exc} (is the service running?)")
@@ -245,7 +251,7 @@ async def _register_commands(application: Application, chat_id: int) -> None:
     )
 
 
-async def _start_telegram(application: Application, *, dry_run: bool) -> None:
+async def _start_telegram(application: Application, *, dry_run: bool, profile_id: str) -> None:
     updater = application.updater
     if updater is None:
         raise StartupProblem(["the Telegram application was built without an updater"])
@@ -255,7 +261,7 @@ async def _start_telegram(application: Application, *, dry_run: bool) -> None:
             await application.start()
             await updater.start_polling(allowed_updates=_TELEGRAM_UPDATES)
     except InvalidToken as exc:
-        command = SET_COMMANDS[SecretName.TELEGRAM_BOT_TOKEN]
+        command = secret_set_command(SecretName.TELEGRAM_BOT_TOKEN, profile_id)
         raise StartupProblem([f"Telegram rejected the bot token: run `{command}`"]) from exc
     except TelegramError as exc:
         # Only the type is shown: network error text can carry the request URL with the token.
@@ -275,9 +281,11 @@ async def _stop_telegram(application: Application) -> None:
 
 
 @asynccontextmanager
-async def _telegram_session(application: Application, *, dry_run: bool) -> AsyncIterator[None]:
+async def _telegram_session(
+    application: Application, *, dry_run: bool, profile_id: str
+) -> AsyncIterator[None]:
     try:
-        await _start_telegram(application, dry_run=dry_run)
+        await _start_telegram(application, dry_run=dry_run, profile_id=profile_id)
         yield
     finally:
         await _stop_telegram(application)
@@ -365,7 +373,7 @@ async def _serve(
     screenshots = _screenshot_dir(config)
     prune_old_files(screenshots, SCREENSHOT_RETENTION_DAYS)
     async with (
-        _telegram_session(application, dry_run=dry_run),
+        _telegram_session(application, dry_run=dry_run, profile_id=config.profile_id),
         open_browser_profile(
             config.path(config.search.browser.profile_dir), config.search.browser.channel
         ) as page,

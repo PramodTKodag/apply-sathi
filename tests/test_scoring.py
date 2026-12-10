@@ -10,7 +10,7 @@ import pytest
 from apply_sathi.claude.anthropic_api import AnthropicApiBackend
 from apply_sathi.claude.backend import ClaudeRequest
 from apply_sathi.claude.claude_code import ClaudeCodeBackend
-from apply_sathi.config import RoleTrack, load_config
+from apply_sathi.config import RoleTrack
 from apply_sathi.eligibility import NO_ELIGIBILITY_RULES, Bond, ground
 from apply_sathi.scoring import (
     MAX_SCORING_OUTPUT_TOKENS,
@@ -24,6 +24,7 @@ from apply_sathi.scoring import (
     clean_verdict,
     job_payload,
 )
+from conftest import load_test_profile
 from fakes import ScriptedBackend, job_record
 
 TRACKS = [
@@ -161,7 +162,7 @@ async def test_config_scorer_prompt_omits_never_disclosed_facts(
         data["facts"]["expected_ctc_lpa"] = 26
         data["never_disclose"] = ["current_ctc_lpa"]
 
-    config = load_config(make_project(mutate))
+    config = load_test_profile(make_project(mutate))
     backend = ScriptedBackend(fit_score(score=80))
     scorer = Scorer.from_config(backend, config, "RESUME TEXT")
     await scorer.score(job_record(first_pass_score=70), lambda score: None)

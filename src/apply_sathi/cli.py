@@ -2,12 +2,10 @@
 
 import argparse
 import asyncio
-import contextlib
 import getpass
 import logging
 import os
 import signal
-import subprocess
 import sys
 import unicodedata
 from collections.abc import Callable
@@ -18,7 +16,7 @@ from telegram import Bot
 from telegram.error import Conflict, InvalidToken, TelegramError
 
 from apply_sathi import __version__
-from apply_sathi.browser import TargetClosedError, ensure_private_dir, open_browser_profile
+from apply_sathi.browser import TargetClosedError, open_browser_profile
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
     AppConfig,
@@ -27,22 +25,30 @@ from apply_sathi.config import (
 )
 from apply_sathi.inspection import inspect_portal
 from apply_sathi.keychain import (
-    SET_COMMANDS,
+    SECRET_TARGETS,
     SecretName,
     SecretStore,
     SecretUnavailable,
+    secret_set_command,
     shape_warning,
 )
-from apply_sathi.launch_agent import install, plist_path, render_plist, uninstall
+from apply_sathi.launch_agent import plist_path, uninstall
 from apply_sathi.logging_setup import RedactingFilter, setup_logging
 from apply_sathi.portals.base import PageLayoutChanged, PortalBlocked
 from apply_sathi.portals.registry import build_portal
+from apply_sathi.profile_commands import (
+    install_launch_agent,
+    profile_create,
+    profile_list,
+    profile_use,
+)
+from apply_sathi.profiles import ProfileError, profiles_dir, resolve_profile
+from apply_sathi.run_lock import RunLockBusy, hold_run_lock
 from apply_sathi.runtime import (
     StartupProblem,
     check_report,
     open_store,
     run_service,
-    startup_problems,
     status_lines,
 )
 from apply_sathi.store import Setting
@@ -52,11 +58,7 @@ logger = logging.getLogger(__name__)
 
 EX_OK, EX_FAILED, EX_CONFIG = 0, 1, 78
 LINK_TIMEOUT_SECONDS = 300
-CONFIG_FILES = ("profile", "search")
-SECRET_TARGETS = {
-    "telegram": SecretName.TELEGRAM_BOT_TOKEN,
-    "anthropic": SecretName.ANTHROPIC_API_KEY,
-}
+LOCKED_COMMANDS = frozenset({"run", "dry-run", "login", "inspect", "telegram"})
 # Lines `inspect_portal` prints when a selector is missing or a page could not be checked.
 INSPECTION_FAILURE_MARKERS = ("MISSING", " blocked by ", " failed: ")
 MAX_DISPLAY_NAME_CHARS = 64
@@ -71,6 +73,14 @@ BROWSER_CLOSED_HINT = (
 )
 
 
+def _profile_option() -> argparse.ArgumentParser:
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--profile", metavar="ID", help="profile to use (default: the active profile)"
+    )
+    return parent
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="apply-sathi",
@@ -79,29 +89,45 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"apply-sathi {__version__}")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="project folder")
     parser.add_argument("--verbose", action="store_true", help="debug logging")
+    profile_option = _profile_option()
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="create config files from the examples")
+    profile = commands.add_parser("profile", help="create, list and switch profiles")
+    profile_commands = profile.add_subparsers(dest="profile_command", required=True)
+    profile_commands.add_parser("create", help="create a profile from the examples").add_argument(
+        "profile_id", metavar="ID"
+    )
+    profile_commands.add_parser("list", help="show every profile and its queue")
+    profile_commands.add_parser("use", help="switch the bot to a profile").add_argument(
+        "profile_id", metavar="ID"
+    )
     secrets = commands.add_parser("secrets", help="manage Keychain secrets")
     secrets_commands = secrets.add_subparsers(dest="secrets_command", required=True)
-    secrets_set = secrets_commands.add_parser("set", help="save a secret to Keychain")
+    secrets_set = secrets_commands.add_parser(
+        "set", help="save a secret to Keychain", parents=[profile_option]
+    )
     secrets_set.add_argument("target", choices=sorted(SECRET_TARGETS))
     telegram = commands.add_parser("telegram", help="Telegram setup")
     telegram_commands = telegram.add_subparsers(dest="telegram_command", required=True)
-    telegram_commands.add_parser("link", help="link your Telegram account to the bot")
+    telegram_commands.add_parser(
+        "link", help="link your Telegram account to the bot", parents=[profile_option]
+    )
     for name, help_text in (
         ("login", "log in to a portal in the apply-sathi browser"),
         ("inspect", "check a portal's page selectors on the live site"),
     ):
-        command = commands.add_parser(name, help=help_text)
+        command = commands.add_parser(name, help=help_text, parents=[profile_option])
         command.add_argument("portal", nargs="?", help="portal name (default: first enabled)")
     for name, help_text in (
         ("resume", "clear a pause"),
         ("check", "check everything `run` needs"),
         ("dry-run", "search and score once; never apply"),
         ("run", "run the service"),
-        ("install-service", "start the service at login with launchd"),
-        ("uninstall-service", "stop and remove the launchd service"),
         ("status", "show today's progress and queue"),
+    ):
+        commands.add_parser(name, help=help_text, parents=[profile_option])
+    for name, help_text in (
+        ("install-service", "start the active profile's service at login with launchd"),
+        ("uninstall-service", "stop and remove the launchd service"),
     ):
         commands.add_parser(name, help=help_text)
     return parser
@@ -110,27 +136,38 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = build_parser().parse_args(argv)
-    root: Path = args.root.resolve()
-    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(root / PLAYWRIGHT_BROWSERS_DIRNAME))
+    repo_root: Path = args.root.resolve()
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(repo_root / PLAYWRIGHT_BROWSERS_DIRNAME))
     try:
-        return _dispatch(args, root)
+        return _dispatch(args, repo_root)
     except EOFError:  # stdin closed: every prompt counts as a "no"
         print("No input; cancelled.", file=sys.stderr)
         return EX_FAILED
 
 
-def _dispatch(args: argparse.Namespace, root: Path) -> int:
-    if args.command == "init":
-        return _init(root)
-    if args.command == "secrets":
-        return _secrets_set(SECRET_TARGETS[args.target])
+def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
+    if args.command == "profile":
+        if args.profile_command == "create":
+            return profile_create(repo_root, args.profile_id)
+        if args.profile_command == "use":
+            return profile_use(repo_root, args.profile_id)
+        return profile_list(repo_root)
+    if args.command == "uninstall-service":
+        return _uninstall_service()
     try:
-        config = load_config(root)
+        profile_id = resolve_profile(repo_root, getattr(args, "profile", None))
+    except ProfileError as exc:
+        print(exc, file=sys.stderr)
+        return EX_CONFIG
+    if args.command == "secrets":
+        return _secrets_set(SECRET_TARGETS[args.target], profile_id)
+    try:
+        config = load_config(repo_root, profile_id)
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG
     redactor = setup_logging(config.data_dir / "logs", verbose=args.verbose)
-    secrets = SecretStore()
+    secrets = SecretStore(profile_id)
     handlers: dict[str, Callable[[], int]] = {
         "telegram": lambda: asyncio.run(_telegram_link(config, secrets)),
         "login": lambda: asyncio.run(_login(config, args.portal)),
@@ -139,38 +176,28 @@ def _dispatch(args: argparse.Namespace, root: Path) -> int:
         "check": lambda: _check(config, secrets),
         "dry-run": lambda: _service(config, secrets, redactor, dry_run=True),
         "run": lambda: _service(config, secrets, redactor, dry_run=False),
-        "install-service": lambda: _install_service(config, secrets),
-        "uninstall-service": _uninstall_service,
+        "install-service": lambda: install_launch_agent(repo_root, config, secrets),
         "status": lambda: _status(config),
     }
-    return handlers[args.command]()
+    if args.command not in LOCKED_COMMANDS:
+        return handlers[args.command]()
+    try:
+        with hold_run_lock(profiles_dir(repo_root), profile_id):
+            return handlers[args.command]()
+    except RunLockBusy as exc:
+        logger.error("%s", exc)
+        print(
+            f"{exc}. Stop it first: `apply-sathi uninstall-service`, or Ctrl-C in the "
+            "terminal running it.",
+            file=sys.stderr,
+        )
+        return EX_CONFIG
 
 
 # ---- setup ---------------------------------------------------------------------------------
 
 
-def _init(root: Path) -> int:
-    config_dir = root / "config"
-    for name in CONFIG_FILES:
-        example, target = config_dir / f"{name}.example.yaml", config_dir / f"{name}.yaml"
-        if target.exists():
-            print(f"kept     {target} (already exists)")
-        elif example.exists():
-            with target.open("xb") as created:  # exclusive: never overwrites
-                created.write(example.read_bytes())
-            target.chmod(0o600)
-            print(f"created  {target}")
-        else:
-            print(f"missing  {example}", file=sys.stderr)
-            return EX_FAILED
-    data_dir = root / "data"
-    data_dir.mkdir(mode=0o700, exist_ok=True)
-    data_dir.chmod(0o700)
-    print("Next: fill in config/profile.yaml and config/search.yaml, then follow the README.")
-    return EX_OK
-
-
-def _secrets_set(name: SecretName) -> int:
+def _secrets_set(name: SecretName, profile_id: str) -> int:
     value = getpass.getpass(f"Paste {name.value} (input is hidden): ").strip()
     if not value:
         print("Nothing entered; nothing saved.", file=sys.stderr)
@@ -182,7 +209,7 @@ def _secrets_set(name: SecretName) -> int:
         print("Not saved.")
         return EX_FAILED
     try:
-        SecretStore().set(name, value)
+        SecretStore(profile_id).set(name, value)
     except SecretUnavailable as exc:
         print(f"Keychain error: {exc}", file=sys.stderr)
         return EX_FAILED
@@ -200,7 +227,7 @@ def _display_name(untrusted: str) -> str:
     return visible[:MAX_DISPLAY_NAME_CHARS]
 
 
-def _telegram_failure_message(cause: BaseException | None) -> str:
+def _telegram_failure_message(cause: BaseException | None, profile_id: str) -> str:
     """Only the failure kind is shown: network error text can carry the request URL and token."""
     if isinstance(cause, Conflict):
         return (
@@ -209,7 +236,8 @@ def _telegram_failure_message(cause: BaseException | None) -> str:
         )
     if isinstance(cause, InvalidToken):
         return (
-            f"Telegram rejected the bot token: run `{SET_COMMANDS[SecretName.TELEGRAM_BOT_TOKEN]}`"
+            "Telegram rejected the bot token: run "
+            f"`{secret_set_command(SecretName.TELEGRAM_BOT_TOKEN, profile_id)}`"
         )
     kind = type(cause).__name__ if cause is not None else "unknown error"
     return f"Could not reach Telegram ({kind}). Check the network and try again."
@@ -226,10 +254,10 @@ async def _telegram_link(config: AppConfig, secrets: SecretStore) -> int:
         async with Bot(token) as bot:
             candidate = await wait_for_link(bot, LINK_TIMEOUT_SECONDS)
     except TelegramUnavailable as exc:
-        print(_telegram_failure_message(exc.__cause__), file=sys.stderr)
+        print(_telegram_failure_message(exc.__cause__, secrets.profile_id), file=sys.stderr)
         return EX_FAILED
     except TelegramError as exc:
-        print(_telegram_failure_message(exc), file=sys.stderr)
+        print(_telegram_failure_message(exc, secrets.profile_id), file=sys.stderr)
         return EX_FAILED
     if candidate is None:
         print("No message arrived. Run the command again.", file=sys.stderr)
@@ -373,41 +401,6 @@ async def _service_until_signalled(
 def _request_stop(stop: asyncio.Event, signal_number: signal.Signals) -> None:
     logger.info("stop requested (%s); finishing the current step", signal_number.name)
     stop.set()
-
-
-def _install_service(config: AppConfig, secrets: SecretStore) -> int:
-    store = open_store(config)
-    try:
-        problems = startup_problems(config, secrets, store, dry_run=False)
-    finally:
-        store.close()
-    if problems:
-        print("Finish setup first:\n" + "\n".join(f"- {p}" for p in problems), file=sys.stderr)
-        return EX_CONFIG
-    log_dir = config.data_dir / "logs"
-    ensure_private_dir(log_dir)  # launchd fails to start the job if its log folder is missing
-    path = plist_path(Path.home())
-    plist = render_plist(
-        python=Path(sys.executable),
-        project_root=config.root,
-        path_env=os.environ.get("PATH", "/usr/bin:/bin"),
-        log_dir=log_dir,
-    )
-    try:
-        install(plist, path)
-    except (subprocess.CalledProcessError, OSError) as exc:
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)  # do not leave a half-installed agent behind
-        reason = (
-            f"launchctl failed (exit {exc.returncode})"
-            if isinstance(exc, subprocess.CalledProcessError)
-            else str(exc)
-        )
-        logger.error("service install failed: %s", reason)
-        print(f"Could not install the service: {reason}.", file=sys.stderr)
-        return EX_FAILED
-    print(f"Installed and started: {path}")
-    return EX_OK
 
 
 def _uninstall_service() -> int:

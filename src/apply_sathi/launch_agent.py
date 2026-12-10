@@ -6,6 +6,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from apply_sathi.profiles import validate_profile_id
+
 LABEL = "local.apply-sathi"
 LAUNCHCTL = "/bin/launchctl"
 RESTART_THROTTLE_SECONDS = 300
@@ -17,8 +19,11 @@ def plist_path(home: Path) -> Path:
     return home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
-def render_plist(*, python: Path, project_root: Path, path_env: str, log_dir: Path) -> bytes:
-    """Only paths and PATH go in here. Secrets stay in Keychain."""
+def render_plist(
+    *, python: Path, project_root: Path, profile_id: str, path_env: str, log_dir: Path
+) -> bytes:
+    """Only paths, PATH and the profile id go in here. Secrets stay in Keychain."""
+    validate_profile_id(profile_id)
     return plistlib.dumps(
         {
             "Label": LABEL,
@@ -29,6 +34,8 @@ def render_plist(*, python: Path, project_root: Path, path_env: str, log_dir: Pa
                 "--root",
                 str(project_root),
                 "run",
+                "--profile",
+                profile_id,
             ],
             "WorkingDirectory": str(project_root),
             "EnvironmentVariables": {"PATH": path_env},

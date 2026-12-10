@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from apply_sathi.portals.registry import build_portal
+from apply_sathi.profiles import profile_root
 from apply_sathi.salary import SalaryRange
 
 SUPPORTED_PORTALS = frozenset({"naukri"})
@@ -394,6 +395,7 @@ class SearchConfig(_Strict):
 class AppConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    profile_id: str
     root: Path
     profile: Profile
     search: SearchConfig
@@ -411,7 +413,9 @@ class AppConfig(BaseModel):
 
 def _read_yaml(path: Path) -> dict[str, object]:
     if not path.is_file():
-        raise ConfigError(f"{path} not found. Run `apply-sathi init` and fill it in.")
+        raise ConfigError(
+            f"{path} not found. Run `apply-sathi profile create <id>` and fill it in."
+        )
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
@@ -429,8 +433,9 @@ def _describe(path: Path, exc: ValidationError) -> str:
     return "\n".join(lines)
 
 
-def load_config(root: Path) -> AppConfig:
-    root = root.resolve()
+def load_config(repo_root: Path, profile_id: str) -> AppConfig:
+    """Load profiles/<profile_id>/. The id is the one the caller resolved, never a folder name."""
+    root = profile_root(repo_root.resolve(), profile_id)
     profile_path, search_path = root / PROFILE_FILE, root / SEARCH_FILE
     try:
         profile = Profile.model_validate(_read_yaml(profile_path))
@@ -440,7 +445,7 @@ def load_config(root: Path) -> AppConfig:
         search = SearchConfig.model_validate(_read_yaml(search_path))
     except ValidationError as exc:
         raise ConfigError(_describe(search_path, exc)) from exc
-    return AppConfig(root=root, profile=profile, search=search)
+    return AppConfig(profile_id=profile_id, root=root, profile=profile, search=search)
 
 
 def dry_run_problems(config: AppConfig) -> list[str]:
