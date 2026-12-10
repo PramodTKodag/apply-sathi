@@ -90,6 +90,7 @@ def test_profile_create_rejects_a_bad_id(
 
 
 def test_summary_counts_the_profiles_own_queue(app_config: AppConfig, repo_root: Path) -> None:
+    link_telegram(app_config)
     store = open_store(app_config)
     try:
         for portal_job_id, status in (
@@ -117,6 +118,8 @@ def test_profile_list_marks_the_active_profile_and_flags_broken_config(
     broken.mkdir(parents=True)
     (broken / "profile.yaml").write_text("not: [valid\n")
 
+    link_telegram(app_config)
+
     assert profile_list(repo_root) == 0
 
     lines = capsys.readouterr().out.splitlines()  # sorted by id: beta, then test-user
@@ -124,7 +127,19 @@ def test_profile_list_marks_the_active_profile_and_flags_broken_config(
     assert "config error" in lines[0]
     assert "apply-sathi check --profile beta" in lines[0]
     assert lines[1].startswith("* test-user")
-    assert "ready" in lines[1]
+    assert " ready " in lines[1]
+    assert "not ready" not in lines[1]
+
+
+def test_profile_list_says_not_ready_until_telegram_is_linked(
+    app_config: AppConfig, repo_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same DB check `profile use` makes; list never reads the Keychain."""
+    assert summarize_profile(repo_root, "test-user").ready is False
+
+    assert profile_list(repo_root) == 0
+
+    assert "not ready" in capsys.readouterr().out
 
 
 def test_profile_list_with_no_profiles_says_how_to_start(
@@ -270,7 +285,42 @@ def test_use_says_how_to_recover_when_the_service_cannot_be_restarted(
     assert code == 1
     assert read_active(repo_root) == "beta"
     err = capsys.readouterr().err
-    assert "active profile is now beta, but the service is not running" in err
+    assert "active profile is now beta, but its service is not running" in err
+    assert "apply-sathi install-service" in err
+
+
+def test_use_says_how_to_recover_when_the_log_folder_cannot_be_made(
+    two_ready_profiles: MemoryKeyring,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plist = plist_path(repo_root / "home")
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"old")
+
+    def unwritable(path: Path) -> None:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(profile_commands, "ensure_private_dir", unwritable)
+    monkeypatch.setattr(
+        profile_commands, "install", lambda data, path: pytest.fail("installed anyway")
+    )
+
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: "y",
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+
+    assert code == 1
+    assert read_active(repo_root) == "beta"
+    assert plist.read_bytes() == b"old"  # the loaded service's plist is left for install-service
+    err = capsys.readouterr().err
+    assert "Could not install the service" in err
+    assert "Permission denied" in err
+    assert "active profile is now beta, but its service is not running" in err
     assert "apply-sathi install-service" in err
 
 

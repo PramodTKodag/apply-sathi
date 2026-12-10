@@ -24,7 +24,7 @@ from apply_sathi.profiles import (
     write_active,
 )
 from apply_sathi.run_lock import run_lock_holder
-from apply_sathi.runtime import local_today, open_store, startup_problems
+from apply_sathi.runtime import linked_chat, local_today, open_store, startup_problems
 from apply_sathi.store import JobStatus
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,8 @@ def summarize_profile(repo_root: Path, profile_id: str) -> ProfileSummary:
         return ProfileSummary(
             profile_id=profile_id,
             work_status=config.profile.facts.work_status,
-            ready=not run_readiness_problems(config),
+            # `profile use` also needs the Keychain token; list stays off the Keychain.
+            ready=not run_readiness_problems(config) and linked_chat(store) is not None,
             applied_today=store.applied_count(local_today(config)),
             waiting_for_approval=len(store.jobs_with_status(JobStatus.PENDING_APPROVAL)),
             approved_not_applied=len(store.jobs_with_status(JobStatus.APPROVED)),
@@ -146,7 +147,10 @@ def _refuse_unless_ready(
 def _write_and_start_service(repo_root: Path, config: AppConfig) -> int:
     """Render the plist and bootstrap it; launchctl stops the old service first."""
     log_dir = config.data_dir / "logs"
-    ensure_private_dir(log_dir)  # launchd fails to start the job if its log folder is missing
+    try:
+        ensure_private_dir(log_dir)  # launchd fails to start the job if its log folder is missing
+    except OSError as exc:
+        return _service_install_failed(str(exc))  # nothing installed yet: leave the old plist
     path = plist_path(Path.home())
     plist = render_plist(
         python=Path(sys.executable),
@@ -165,11 +169,15 @@ def _write_and_start_service(repo_root: Path, config: AppConfig) -> int:
             if isinstance(exc, subprocess.CalledProcessError)
             else str(exc)
         )
-        logger.error("service install failed: %s", reason)
-        print(f"Could not install the service: {reason}.", file=sys.stderr)
-        return EX_FAILED
+        return _service_install_failed(reason)
     print(f"Installed and started for {config.profile_id}: {path}")
     return EX_OK
+
+
+def _service_install_failed(reason: str) -> int:
+    logger.error("service install failed: %s", reason)
+    print(f"Could not install the service: {reason}.", file=sys.stderr)
+    return EX_FAILED
 
 
 def install_launch_agent(repo_root: Path, config: AppConfig, secrets: SecretStore) -> int:
@@ -220,7 +228,7 @@ def profile_use(
     code = _write_and_start_service(repo_root, config)
     if code != EX_OK:
         print(
-            f"The active profile is now {target_id}, but the service is not running. "
+            f"The active profile is now {target_id}, but its service is not running. "
             "Run `apply-sathi install-service` to start it.",
             file=sys.stderr,
         )
