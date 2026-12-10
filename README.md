@@ -155,7 +155,7 @@ Add a person:
    profile may not run every day.
 3. They create their own Telegram bot with @BotFather, then:
    `uv run apply-sathi secrets set telegram --profile <id>` and
-   `uv run apply-sathi telegram link --profile <id>` (they send the code to their bot).
+   `uv run apply-sathi telegram link --profile <id>` (they send any message to their bot, then confirm the link in the terminal).
 4. `uv run apply-sathi login --profile <id>` — **they** type their own portal password and
    OTP in the Chrome window. apply-sathi never stores passwords.
 5. `uv run apply-sathi check --profile <id>` must say "Ready to run."
