@@ -110,7 +110,7 @@ def test_secrets_set_asks_before_saving_an_odd_value(
 
 def test_missing_config_exits_78(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run_cli(tmp_path, "status") == 78
-    assert "apply-sathi init" in capsys.readouterr().err
+    assert "apply-sathi profile create" in capsys.readouterr().err
 
 
 def test_resume_clears_the_pause(app_config: AppConfig) -> None:

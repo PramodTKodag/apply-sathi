@@ -8,6 +8,7 @@ import yaml
 
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
+    AppConfig,
     ConfigError,
     EducationEntry,
     EducationScore,
@@ -93,9 +94,13 @@ def test_gap_seconds_must_be_ordered(make_project: Callable[..., Path]) -> None:
         load_config(root)
 
 
-def test_missing_config_points_to_init(tmp_path: Path) -> None:
-    with pytest.raises(ConfigError, match="apply-sathi init"):
+def test_missing_config_points_to_profile_create(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="apply-sathi profile create"):
         load_config(tmp_path)
+
+
+def test_profile_id_is_the_profile_folder_name(app_config: AppConfig) -> None:
+    assert app_config.profile_id == "test-user"
 
 
 def test_never_disclose_must_name_known_keys(make_project: Callable[..., Path]) -> None:

@@ -17,19 +17,33 @@ os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(PROJECT_ROOT / PLAYWRIGHT_
 Mutator = Callable[[dict[str, Any]], None]
 
 
+TEST_PROFILE_ID = "test-user"
+
+
+@pytest.fixture
+def repo_root(tmp_path: Path) -> Path:
+    """The temp repo that holds `profiles/`; make_project's profile lives under it."""
+    return tmp_path
+
+
 @pytest.fixture
 def make_project(tmp_path: Path) -> Callable[..., Path]:
-    """Copy the example configs into a temp project, optionally editing them first."""
+    """Copy the example configs into <tmp>/profiles/test-user and make it the active profile.
+
+    Returns the profile root, which is what `load_config` takes.
+    """
 
     def _make(mutate_profile: Mutator | None = None, mutate_search: Mutator | None = None) -> Path:
-        config_dir = tmp_path / "config"
-        config_dir.mkdir(exist_ok=True)
+        root = tmp_path / "profiles" / TEST_PROFILE_ID
+        config_dir = root / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
         for name, mutate in (("profile", mutate_profile), ("search", mutate_search)):
             data = yaml.safe_load((EXAMPLES_DIR / f"{name}.example.yaml").read_text())
             if mutate is not None:
                 mutate(data)
             (config_dir / f"{name}.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
-        return tmp_path
+        (tmp_path / "profiles" / "active").write_text(TEST_PROFILE_ID + "\n")
+        return root
 
     return _make
 

@@ -405,13 +405,20 @@ class AppConfig(BaseModel):
     def data_dir(self) -> Path:
         return self.root / "data"
 
+    @property
+    def profile_id(self) -> str:
+        """A profile's root is profiles/<id>/, so its folder name is its id."""
+        return self.root.name
+
     def enabled_portals(self) -> dict[str, PortalConfig]:
         return {name: portal for name, portal in self.search.portals.items() if portal.enabled}
 
 
 def _read_yaml(path: Path) -> dict[str, object]:
     if not path.is_file():
-        raise ConfigError(f"{path} not found. Run `apply-sathi init` and fill it in.")
+        raise ConfigError(
+            f"{path} not found. Run `apply-sathi profile create <id>` and fill it in."
+        )
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
