@@ -812,6 +812,11 @@ async def test_multi_choice_questions_skip_the_single_value_rules() -> None:
         (choice_q("Do you have any active backlogs?", "Yes", "No"), "No"),
         (choice_q("Do you have any gap in education?", "Yes", "No"), "No"),
         (text_q("Education gap in years"), "0"),
+        (text_q("Graduation batch"), "2026"),
+        (text_q("Aggregate percentage in graduation"), "77.5"),
+        (text_q("Intermediate (12th) percentage"), "88.4"),
+        (text_q("Intermediate percentage"), "88.4"),
+        (text_q("Intermediate passing year"), "2022"),
     ],
 )
 def test_fresher_rules(question: Question, answer: str) -> None:
@@ -851,6 +856,9 @@ def test_fresher_rules(question: Question, answer: str) -> None:
         text_q("Board exam grade"),
         text_q("10th and 12th percentage"),
         text_q("Aggregate marks in class 10, class 12 and graduation"),
+        text_q("Batch / passing year?"),
+        text_q("Aggregate in graduation"),
+        text_q("Intermediate marks"),
         Question(
             text="Which of these marks criteria do you meet?",
             kind=QuestionKind.MULTI_CHOICE,
@@ -876,6 +884,15 @@ def test_fresher_questions_the_rules_hand_to_the_owner(question: Question) -> No
         text_q("What percentage hike do you expect?"),
         choice_q("Is your graduation in Computer Science?", "Yes", "No"),
         choice_q("Is your graduation stream Computer Science?", "Yes", "No"),
+        # Tech wording that shares a word with education questions.
+        choice_q("Have you worked on batch processing with Spark?", "Yes", "No"),
+        text_q("Have you worked on batch processing with Spark?"),
+        text_q("Largest batch size you have tuned for model training"),
+        text_q("Rate your skill in aggregate pipelines"),
+        text_q("Years of experience with MongoDB aggregate queries"),
+        text_q("Your score in an intermediate level Python test"),
+        text_q("Which intermediate level Python course have you done?"),
+        text_q("Rate your intermediate level Python grade"),
         Question(
             text="Which languages do you know?",
             kind=QuestionKind.MULTI_CHOICE,

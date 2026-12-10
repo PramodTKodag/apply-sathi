@@ -204,30 +204,32 @@ _EDUCATION_LEVELS: tuple[tuple[EducationLevel, re.Pattern[str]], ...] = (
     ("diploma", re.compile(r"\bdiploma\b")),
     (
         "class_12",
-        re.compile(r"\b(?:12th|class 12|class xii|xii|hsc|higher secondary|intermediate|puc)\b"),
+        re.compile(r"\b(?:12th|class 12|class xii|xii|hsc|higher secondary|puc)\b"),
     ),
     (
         "class_10",
         re.compile(r"\b(?:10th|class 10|class x|ssc|matriculation|(?<!higher )secondary school)\b"),
     ),
 )
+# "Intermediate" names class 12 only beside another education word; alone it is a skill level.
+_INTERMEDIATE = re.compile(r"\bintermediate\b")
 # Marks words: any question using them is never left to Claude.
-_MARKS = re.compile(r"\b(?:marks?|cgpa|sgpa|gpa|aggregate)\b")
+_MARKS = re.compile(r"\b(?:marks?|cgpa|sgpa|gpa)\b")
 _PERCENT_WORDS = re.compile(r"\b(?:percentage|percent)\b")
 # A percentage of pay, such as an expected hike, is not marks.
 _PAY_CONTEXT = re.compile(r"\b(?:hike|increment|raise|salary|ctc|package|compensation|pay)\b")
 # Words that mean marks, stream or degree only next to an education level or academic word.
-_LOOSE_MARKS = re.compile(r"\b(?:scores?|scored|grades?)\b|%")
+_LOOSE_MARKS = re.compile(r"\b(?:scores?|scored|grades?|aggregate)\b|%")
 _ACADEMIC = re.compile(r"\b(?:academic|education|exam|board|semester)\b")
 # Each field: wording that always names it, and wording that names it only in an education context.
 _EDUCATION_FIELDS: tuple[tuple[str, re.Pattern[str], re.Pattern[str] | None], ...] = (
     (
         "passing_year",
         re.compile(
-            r"\b(?:passing|passed out|pass out|batch|graduation year|year of graduation"
+            r"\b(?:passing|passed out|pass out|graduation year|year of graduation"
             r"|completion year|year of completion)\b"
         ),
-        None,
+        re.compile(r"\bbatch\b"),
     ),
     (
         "stream",
@@ -623,8 +625,27 @@ def _named_answer(question: Question, value: str | None) -> RuleOutcome:
     return None if option is None else _rule(option, ("education",))
 
 
+def _names_marks(text: str) -> bool:
+    """Wording that means marks on its own, with no education level beside it."""
+    if _MARKS.search(text):
+        return True
+    return _PERCENT_WORDS.search(text) is not None and not _PAY_CONTEXT.search(text)
+
+
+def _names_education(text: str) -> bool:
+    """An academic word, or wording that names an education detail on its own."""
+    return (
+        _ACADEMIC.search(text) is not None
+        or _names_marks(text)
+        or any(always.search(text) for _, always, _ in _EDUCATION_FIELDS)
+    )
+
+
 def _asked_levels(text: str) -> list[EducationLevel]:
-    return [level for level, pattern in _EDUCATION_LEVELS if pattern.search(text)]
+    levels = [level for level, pattern in _EDUCATION_LEVELS if pattern.search(text)]
+    if "class_12" not in levels and _INTERMEDIATE.search(text) and _names_education(text):
+        levels.append("class_12")
+    return levels
 
 
 def _in_education_context(text: str) -> bool:
@@ -632,11 +653,9 @@ def _in_education_context(text: str) -> bool:
 
 
 def _asks_marks(text: str) -> bool:
-    if _MARKS.search(text):
-        return True
-    if _PERCENT_WORDS.search(text) and not _PAY_CONTEXT.search(text):
-        return True
-    return _LOOSE_MARKS.search(text) is not None and _in_education_context(text)
+    return _names_marks(text) or (
+        _LOOSE_MARKS.search(text) is not None and _in_education_context(text)
+    )
 
 
 def _education_fields(text: str) -> list[str]:
