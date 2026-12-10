@@ -37,50 +37,58 @@ to you instead of guessed.
 
 ```bash
 uv sync --locked
-uv run apply-sathi init
+uv run apply-sathi profile create <id>     # e.g. `me`; makes profiles/<id>/
 ```
 
+Everything personal lives in `profiles/<id>/`. Commands take `--profile <id>`; leave it out
+to use the active profile. `profile create` does not activate anything, so until step 8's
+`profile use` you must pass `--profile <id>`.
+
 The browser is your installed Google Chrome. Only if you set `browser.channel: chromium`
-in `config/search.yaml`, also run
+in `profiles/<id>/config/search.yaml`, also run
 `PLAYWRIGHT_BROWSERS_PATH=.playwright-browsers uv run playwright install chromium`.
 
-1. **Fill in your facts.** Edit `config/profile.yaml` (experience, notice period, CTC,
-   skill years, `resume_path`) and `config/search.yaml` (search URLs, role tracks, filters,
+1. **Fill in your facts.** Edit `profiles/<id>/config/profile.yaml` (experience,
+   notice period, CTC, skill years, `resume_path`) and `profiles/<id>/config/search.yaml`
+   (search URLs, role tracks, filters,
    schedule, caps). Paste Naukri search URLs without a salary filter (no `ctcFilter`); set
    `filters.salary_lpa` (`min` and `max`, in LPA) and the bot adds the salary filter to every
    search. Only `min` skips jobs; `max` just narrows the search. Both files are gitignored.
-   Put your resume PDF where `resume_path` points. Set `reviewed: true` in `profile.yaml`
+   Put your resume PDF where `resume_path` points (relative to `profiles/<id>/`). Set `reviewed: true` in `profile.yaml`
    once every fact is checked; `run` needs it, together with both CTC values. Facts listed
    under `never_disclose` are never sent to Claude; the bot may fill them on portal forms
    from your profile.
    New to work? See [Freshers and early-career](#freshers-and-early-career) first.
-2. **Claude.** Set `claude.backend` in `config/search.yaml` to match:
+2. **Claude.** Set `claude.backend` in `profiles/<id>/config/search.yaml` to match:
    - `claude_code` (default): Claude Code must be installed and logged in on this Mac with
      a Pro or Max subscription. If it is not, run `claude`, then `/login`, once. apply-sathi
      stores nothing for this option.
    - `anthropic_api`: create a key in the Anthropic Console, then run
-     `uv run apply-sathi secrets set anthropic`.
+     `uv run apply-sathi secrets set anthropic --profile <id>`.
 3. **Telegram bot.** In Telegram, message @BotFather, send `/newbot`, copy the token, then:
    ```bash
-   uv run apply-sathi secrets set telegram
-   uv run apply-sathi telegram link   # then send any message to your bot
+   uv run apply-sathi secrets set telegram --profile <id>
+   uv run apply-sathi telegram link --profile <id>   # then send any message to your bot
    ```
-4. **Portal login.** `uv run apply-sathi login` opens a dedicated Chrome profile. Log in to
+4. **Portal login.** `uv run apply-sathi login --profile <id>` opens a dedicated Chrome profile. Log in to
    Naukri by hand (including any OTP) and press Enter in the terminal.
-5. **Check.** `uv run apply-sathi check` must end with "Ready to run."
-6. **Inspect.** `uv run apply-sathi inspect` checks that the page code still matches Naukri.
+5. **Check.** `uv run apply-sathi check --profile <id>` must end with "Ready to run."
+6. **Inspect.** `uv run apply-sathi inspect --profile <id>` checks that the page code still matches Naukri.
    Every line should say `ok`.
-7. **Dry run.** `uv run apply-sathi dry-run` searches and scores once. Telegram shows what
-   would be sent for approval; nothing is applied.
-8. **Run.** `uv run apply-sathi run` in a terminal, or `uv run apply-sathi install-service`
-   to start it at login (launchd). Stop it with `uv run apply-sathi uninstall-service`.
+7. **Dry run.** `uv run apply-sathi dry-run --profile <id>` searches and scores once.
+   Telegram shows what would be sent for approval; nothing is applied.
+8. **Run.** `uv run apply-sathi profile use <id>` makes the profile active. Then
+   `uv run apply-sathi run` in a terminal, or `uv run apply-sathi install-service` to start
+   it at login (launchd; it always runs the active profile). Stop it with
+   `uv run apply-sathi uninstall-service`.
 
 ## Freshers and early-career
 
 apply-sathi also works with 0-2 years of experience.
 
 - **Search.** On Naukri, set the Experience filter to your years (0 for a fresher) before
-  you copy the search URL. In `config/search.yaml`, set `filters.min_seniority: any`.
+  you copy the search URL. In `profiles/<id>/config/search.yaml`, set
+  `filters.min_seniority: any`.
   While you have under 2 years, titles such as Senior, Lead, Architect or Manager are
   skipped.
 - **Profile.** Set `work_status: fresher`, `current_ctc_lpa: 0` and `active_backlogs`, and
@@ -119,8 +127,8 @@ apply-sathi also works with 0-2 years of experience.
 
 ### Experience gap (all users)
 
-`filters.max_experience_gap_years` in `config/search.yaml` (default 1) skips a job whose
-minimum experience is more than your `total_experience_years` plus that gap. This applies
+`filters.max_experience_gap_years` in `profiles/<id>/config/search.yaml` (default 1) skips a
+job whose minimum experience is more than your `total_experience_years` plus that gap. This applies
 to experienced users too: with 5 years, a job asking for 7+ is skipped. Set it to `-1` to
 turn it off.
 
@@ -129,8 +137,46 @@ turn it off.
 - Tap **Approve** or **Skip** on each job. Unanswered requests expire after 48 hours
   (`limits.approval_expiry_hours`).
 - When a question needs you, reply to the message (or tap **Use suggested**).
-- `uv run apply-sathi status` shows today's progress.
+- `uv run apply-sathi status` shows today's progress for the active profile.
 - A daily summary arrives at `schedule.digest_time`.
+
+## Multiple people on one Mac
+
+Each person gets their own profile: their own config, resume, job history, Chrome login,
+Telegram bot and Keychain entries under `profiles/<id>/`. The bot runs for **one profile at
+a time** — the active one. Only one bot runs on the machine at once: `run`, `dry-run`,
+`login`, `inspect` and `telegram link` refuse to start while another of them is running.
+
+Add a person:
+
+1. `uv run apply-sathi profile create <id>`
+2. Fill in `profiles/<id>/config/profile.yaml` and `search.yaml`; put their resume where
+   `resume_path` points. Add a 3-day posting-age filter to their search links, since their
+   profile may not run every day.
+3. They create their own Telegram bot with @BotFather, then:
+   `uv run apply-sathi secrets set telegram --profile <id>` and
+   `uv run apply-sathi telegram link --profile <id>` (they send the code to their bot).
+4. `uv run apply-sathi login --profile <id>` — **they** type their own portal password and
+   OTP in the Chrome window. apply-sathi never stores passwords.
+5. `uv run apply-sathi check --profile <id>` must say "Ready to run."
+
+Switch: `uv run apply-sathi profile use <id>`. It first checks the new profile is ready, and
+refuses while a `run` started in a terminal is still going. It shows what the previous
+profile still has waiting and asks first. If the background service is installed, it
+restarts for the new profile; if that restart fails, it tells you to run
+`uv run apply-sathi install-service`. `uv run apply-sathi profile list` shows every profile
+and its queue.
+
+`install-service` and `uninstall-service` take no `--profile`: the service always runs the
+active profile.
+
+While a profile is not active:
+- Approved jobs wait and are applied on its next turn.
+- Cards waiting for approval still expire after `approval_expiry_hours` (48 h by default),
+  and Telegram keeps button taps for only 24 h — approve on that profile's own day.
+
+Only use a profile for someone who has agreed to it and logs in themselves. Job portals'
+terms usually forbid sharing a login; any risk falls on that person's account.
 
 ## When it pauses
 
@@ -138,24 +184,29 @@ apply-sathi pauses and tells you on Telegram when the portal shows a captcha or 
 you are logged out, when Claude's credential fails, or after 3 failed applications in a row.
 
 1. Fix the cause in the apply-sathi Chrome window (solve the check or log in again).
-2. Run `uv run apply-sathi resume`.
+2. Run `uv run apply-sathi resume` (add `--profile <id>` for a profile that is not active).
 
 If Claude Code reports it is not logged in, run `claude` and `/login` again, then
 `uv run apply-sathi resume`.
 
 If applications keep failing, the portal's page layout probably changed. Run
 `uv run apply-sathi inspect` (stop the service first) and update the selectors in
-`src/apply_sathi/portals/naukri.py`; HTML snapshots are saved in `data/snapshots/`.
+`src/apply_sathi/portals/naukri.py`; HTML snapshots are saved in `profiles/<id>/data/snapshots/`.
 
 ## Files and privacy
 
+All personal data lives under `profiles/` (gitignored). Only the example files in `config/`
+are tracked. Secrets live in macOS Keychain, never in files.
+
 | Path | Contents |
 |---|---|
-| `data/apply-sathi.db` | jobs, decisions, answers you gave (owner-only, 0600) |
-| `data/browser-profile/` | the dedicated Chrome profile with your portal login (0700) |
-| `data/logs/` | logs with secrets redacted (0700); failure screenshots in `data/logs/screenshots/` are kept 30 days |
-| `data/snapshots/` | HTML snapshots saved by `inspect` (0700) |
-| macOS Keychain, service `apply-sathi` | Telegram token, plus the Anthropic API key only when `claude.backend` is `anthropic_api` |
+| `profiles/active` | which profile the bot runs |
+| `profiles/<id>/config/` | that person's `profile.yaml` and `search.yaml` (owner-only, 0600) |
+| `profiles/<id>/data/apply-sathi.db` | jobs, decisions, answers you gave (owner-only, 0600) |
+| `profiles/<id>/data/browser-profile/` | the dedicated Chrome profile with the portal login (0700) |
+| `profiles/<id>/data/logs/` | logs with secrets redacted (0700); failure screenshots in `data/logs/screenshots/` are kept 30 days |
+| `profiles/<id>/data/snapshots/` | HTML snapshots saved by `inspect` (0700) |
+| macOS Keychain, service `apply-sathi/<id>` | that profile's Telegram token, plus the Anthropic API key only when `claude.backend` is `anthropic_api` |
 
 Job descriptions are untrusted input. Claude never gets tools, files or a browser; its
 output is validated in code, and answers may only use facts from your profile.
