@@ -142,10 +142,12 @@ turn it off.
 
 ## Multiple people on one Mac
 
-Each person gets their own profile: their own config, resume, job history, Chrome login,
-Telegram bot and Keychain entries under `profiles/<id>/`. The bot runs for **one profile at
-a time** — the active one. Only one bot runs on the machine at once: `run`, `dry-run`,
-`login`, `inspect` and `telegram link` refuse to start while another of them is running.
+Each person gets their own profile: their own config, resume, job history, Chrome login and
+Telegram link under `profiles/<id>/` (a real folder, not a symlink). Their secrets live in
+macOS Keychain under the service `apply-sathi/<id>`; deleting the folder does not remove
+them. The bot runs for **one profile at a time** — the active one. Only one bot runs on the
+machine at once: `run`, `dry-run`, `login`, `inspect` and `telegram link` refuse to start
+while another of them is running.
 
 Add a person:
 
@@ -164,8 +166,8 @@ Switch: `uv run apply-sathi profile use <id>`. It first checks the new profile i
 refuses while a `run` started in a terminal is still going. It shows what the previous
 profile still has waiting and asks first. If the background service is installed, it
 restarts for the new profile; if that restart fails, it tells you to run
-`uv run apply-sathi install-service`. `uv run apply-sathi profile list` shows every profile
-and its queue.
+`uv run apply-sathi install-service`. `uv run apply-sathi profile list` shows every profile,
+whether its config is filled in and Telegram linked, and its queue.
 
 `install-service` and `uninstall-service` take no `--profile`: the service always runs the
 active profile.
