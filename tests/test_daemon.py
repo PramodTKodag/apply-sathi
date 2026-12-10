@@ -269,9 +269,12 @@ def harness(
     at: datetime = MIDDAY,
     *,
     reply_timeout_seconds: float = 0.01,
+    store: Store | None = None,
+    resume_text: str = "Resume text for tests",
 ) -> Harness:
+    """`store` defaults to a fresh in-memory one; pass a profile's on-disk store to use it."""
     clock = Clock(at)
-    store = Store.in_memory(clock)
+    store = store if store is not None else Store.in_memory(clock)
     sender = FakeSender()
     gateway = TelegramGateway(sender, store, chat_id=5, user_id=7, timezone=IST, clock=clock)
     claude = ScriptedBackend()
@@ -294,7 +297,7 @@ def harness(
     daemon = Daemon(
         config=config,
         store=store,
-        scorer=Scorer.from_config(claude, config, "Resume text for tests"),
+        scorer=Scorer.from_config(claude, config, resume_text),
         resolver=resolver,
         gateway=gateway,
         portals={"naukri": portal},
