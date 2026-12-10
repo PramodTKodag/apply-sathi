@@ -193,15 +193,18 @@ def test_early_career_users_skip_senior_titles(
     "description",
     [
         "A registration fee of Rs 499 is payable.",
-        "Training charges apply for the first month.",
-        "Training charges apply after selection.",
         "Refundable deposit of Rs 10,000 at joining.",
-        "Security deposit required.",
-        "A refundable security deposit of 5000 is required.",
         "Joining fee: Rs 2000",
         "Interview slot fee of Rs 300",
-        "Kit charges are deducted from the first salary.",
         "Pay a registration fee of Rs 2000.",
+        "Candidates must pay a registration fee of Rs. 500",
+        "A refundable security deposit of \u20b95000 is collected at joining",
+        "A refundable security deposit of \u20b9 5,000 is required.",
+        "Training charges of INR 15000 are payable by the applicant",
+        "Training charges of INR.2000 apply.",
+        "You will pay a one-time processing fee",
+        "Applicants bear the kit charges.",
+        "The registration fee is paid before the interview.",
         "You must pay Rs 1500 to apply.",
         "Candidates must pay Rs 500 to apply.",
         "Candidates must pay Rs. 500 to apply.",
@@ -241,6 +244,11 @@ def test_jobs_asking_for_a_fee_are_skipped(description: str) -> None:
         "Competitive pay and a chance to join our team.",
         "Competitive pay. Apply to join our team.",
         "Training deposit reconciliation for finance ops.",
+        "compute payment processing fees for merchants",
+        "Own the security deposit reconciliation module",
+        "Experience with registration fees and invoicing",
+        "Integrate card processing charges into the billing engine",
+        "Model processing fees for prepayment and payout flows.",
         "Joining bonus for early joiners.",
         "",
     ],
@@ -250,8 +258,28 @@ def test_ordinary_descriptions_are_not_fee_requests(description: str) -> None:
     assert decide(description=description) == (True, "")
 
 
+@pytest.mark.parametrize(
+    "description",
+    [
+        "Security deposit required.",
+        "Training charges apply for the first month.",
+        "Training charges apply after selection.",
+        "A refundable security deposit of 5000 is required.",
+        "Kit charges are deducted from the first salary.",
+    ],
+)
+def test_a_fee_without_an_applicant_pays_signal_falls_through_to_claude(description: str) -> None:
+    # No amount and no payer word: Claude's grounded fee_requested check decides instead.
+    assert not asks_for_fee(description)
+    assert decide(description=description) == (True, "")
+
+
 def test_a_negation_in_an_earlier_sentence_does_not_excuse_a_fee() -> None:
     assert asks_for_fee("No experience needed. Registration fee of Rs 500 applies.")
+
+
+def test_the_applicant_pays_signal_must_be_in_the_fee_sentence() -> None:
+    assert not asks_for_fee("Security deposit required. Your role pays Rs 20 LPA.")
 
 
 def test_a_negation_anywhere_in_the_sentence_suppresses_the_match() -> None:
@@ -260,7 +288,7 @@ def test_a_negation_anywhere_in_the_sentence_suppresses_the_match() -> None:
 
 
 def test_an_excluded_company_is_reported_before_a_fee() -> None:
-    assert decide(company="Zentrix Labs", description="Registration fee applies.") == (
+    assert decide(company="Zentrix Labs", description="Registration fee of Rs 500.") == (
         False,
         "excluded company",
     )

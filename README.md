@@ -100,12 +100,18 @@ apply-sathi also works with 0-2 years of experience.
   every user. A declaration is found in the question text or in an answer option written
   as a declaration sentence. A plain "I agree" option on a preference question, such as
   shifts, is not one. Your reply is never saved for next time.
-- **Scams.** Naukri never charges you to apply for a job. A job whose description clearly
-  asks you to pay a registration, training, security, joining or similar fee is skipped.
-  A sentence that says there is no fee ("no registration fee") does not skip the job. If
-  Claude's check still sees a fee mentioned in such a sentence, the card shows
-  `Fee: job mentions a fee; see the job page`, so read the job page. A fake interview may
-  ask for a face scan, bank details or an OTP: never share them.
+- **Scams.** Naukri never charges you to apply for a job. A job is skipped before any
+  Claude call when one sentence of its description names a registration, training,
+  joining, processing, kit or interview-slot fee or charge, a security or refundable
+  deposit, or "pay ... to apply", and the same sentence shows that you pay: an amount
+  such as "Rs. 500", "₹5,000" or "INR 2000", or a word such as candidate, applicant, you,
+  your, pay, payable, paid or collected. A fee phrase without that, such as "payment
+  processing fees for merchants", is left to Claude's fee check, which skips the job if
+  the description asks you to pay. A sentence that says there is no fee ("no registration
+  fee") does not skip the job. If Claude's check still sees a fee mentioned in such a
+  sentence, the card shows `Fee: job mentions a fee; see the job page`, so read the job
+  page. A fake interview may ask for a face scan, bank details or an OTP: never share
+  them.
 
 ### Experience gap (all users)
 

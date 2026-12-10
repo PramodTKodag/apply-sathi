@@ -45,6 +45,14 @@ _FEE_REQUEST = re.compile(
     r".{0,60}?\bto\s+(?:apply|interview|join)\b",
     re.I,
 )
+# Shows the applicant pays: an amount in rupees ("Rs. 5000", "₹5,000", "INR 2000"), or a
+# payer or payment word. Without one, a fee phrase may be the job's domain, as in
+# "payment processing fees for merchants", so Claude's fee_requested check decides instead.
+_APPLICANT_PAYS = re.compile(
+    r"(?:(?<![a-z])(?:rs|inr)|₹)\.?\s?\d"
+    r"|\b(?:candidates?|applicants?|you|your|pay|payable|paid|collected)\b",
+    re.I,
+)
 # "free" also covers "free of cost"; the second branch matches n't contractions (straight or curly).
 _NEGATION = re.compile(
     r"\b(?:no|not|never|without|zero|nil|waived|free)\b|\b\w+n['\u2019]t\b", re.I
@@ -136,14 +144,17 @@ def is_excluded_company(company: str, excluded: list[str]) -> bool:
 
 
 def asks_for_fee(text: str) -> bool:
-    """True when a sentence demands a fee and contains no negation word.
+    """True when a sentence demands a fee, shows the applicant pays, and has no negation word.
 
     A negation anywhere in the sentence, before or after the demand, suppresses the match, so
-    "No experience needed, pay Rs 500 to apply." is not caught here. That is a deliberate
-    fail-open: Claude's fee_requested check (added in a later task) is the backstop.
+    "No experience needed, pay Rs 500 to apply." is not caught here. That, and a fee phrase
+    with no amount or payer word, is a deliberate fail-open: Claude's fee_requested check is
+    the backstop.
     """
     return any(
-        _FEE_REQUEST.search(sentence) and not mentions_negation(sentence)
+        _FEE_REQUEST.search(sentence)
+        and _APPLICANT_PAYS.search(sentence)
+        and not mentions_negation(sentence)
         for sentence in split_sentences(text)
     )
 

@@ -19,7 +19,7 @@ from apply_sathi.eligibility import (
     format_score,
     ground,
 )
-from apply_sathi.filtering import FEE_SKIP_REASON
+from apply_sathi.filtering import FEE_SKIP_REASON, asks_for_fee
 
 GRADUATION = EducationEntry(
     level="graduation",
@@ -275,6 +275,21 @@ def test_a_fee_request_skips_the_job() -> None:
     assert assess("Candidates must deposit Rs 5000 before onboarding.", fee_requested=fee) == skip(
         "asks for a fee"
     )
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Security deposit required.",
+        "Training charges apply for the first month.",
+        "Kit charges are deducted from the first salary.",
+    ],
+)
+def test_claude_still_skips_a_fee_the_filter_lets_through(sentence: str) -> None:
+    assert not asks_for_fee(sentence)
+    description = f"Build Python APIs. {sentence}"
+    fee = FeeRequest(quote=sentence.rstrip("."))
+    assert assess(description, fee_requested=fee) == skip(FEE_SKIP_REASON)
 
 
 def test_a_negated_fee_quote_is_a_check_not_a_skip() -> None:
