@@ -23,6 +23,7 @@ from apply_sathi.claude.backend import (
 )
 from apply_sathi.config import AppConfig
 from apply_sathi.daemon import MAX_APPLY_ATTEMPTS, MAX_QUESTIONS_PER_APPLY, Daemon
+from apply_sathi.eligibility import NO_ELIGIBILITY_RULES
 from apply_sathi.portals.base import (
     ApplyStartOutcome,
     ApplyType,
@@ -80,8 +81,13 @@ def detail(
     )
 
 
-def fit(score: int) -> dict[str, Any]:
+def eligibility(**rules: object) -> dict[str, Any]:
+    return NO_ELIGIBILITY_RULES.model_dump() | rules
+
+
+def fit(score: int, rules: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
+        "eligibility": rules or eligibility(),
         "score": score,
         "track": "Senior backend engineer",
         "fits": ["Stack: Python, on your profile"],

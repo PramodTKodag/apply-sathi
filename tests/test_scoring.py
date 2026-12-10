@@ -11,7 +11,9 @@ from apply_sathi.claude.anthropic_api import AnthropicApiBackend
 from apply_sathi.claude.backend import ClaudeRequest
 from apply_sathi.claude.claude_code import ClaudeCodeBackend
 from apply_sathi.config import RoleTrack, load_config
+from apply_sathi.eligibility import NO_ELIGIBILITY_RULES, Bond, ground
 from apply_sathi.scoring import (
+    MAX_SCORING_OUTPUT_TOKENS,
     NO_TRACK,
     SCORING_INSTRUCTIONS,
     FitScore,
@@ -32,6 +34,7 @@ TRACKS = [
 
 def fit_score(**overrides: Any) -> FitScore:
     values: dict[str, Any] = {
+        "eligibility": NO_ELIGIBILITY_RULES,
         "fits": ["Stack: Python, on your profile"],
         "mismatches": [],
         "not_stated": [],
@@ -234,21 +237,38 @@ async def anthropic_api_schema() -> dict[str, Any]:
     return calls[0]["output_config"]["format"]["schema"]
 
 
+ELIGIBILITY_DEFINITIONS = {
+    "Eligibility",
+    "BatchYear",
+    "MarksCutoff",
+    "DegreeRule",
+    "BacklogLimit",
+    "GapLimit",
+    "Bond",
+    "FeeRequest",
+}
+
+
 @pytest.mark.parametrize("backend", ["claude_code", "anthropic_api"])
-async def test_schema_sent_to_claude_is_flat_ordered_and_supported(
+async def test_schema_sent_to_claude_is_ordered_strict_and_supported(
     backend: str, tmp_path: Path
 ) -> None:
     if backend == "claude_code":
         schema = claude_code_schema(tmp_path)
     else:
         schema = await anthropic_api_schema()
-    order = ["fits", "mismatches", "not_stated", "track", "score", "verdict"]
+    order = ["eligibility", "fits", "mismatches", "not_stated", "track", "score", "verdict"]
     assert list(schema["properties"]) == order
     assert schema["required"] == order
     assert schema["additionalProperties"] is False
     not_stated_items = schema["properties"]["not_stated"]["items"]
     assert not_stated_items["enum"] == ["salary", "work_mode", "location", "experience_range"]
-    assert "$defs" not in schema
+    assert set(schema["$defs"]) == ELIGIBILITY_DEFINITIONS
+    for name, definition in schema["$defs"].items():
+        assert definition["additionalProperties"] is False
+        assert definition["required"] == list(definition["properties"])
+        if name != "Eligibility":
+            assert next(iter(definition["properties"])) == "quote"
     assert "reasoning" not in schema["properties"]
     assert not schema_keys(schema) & UNSUPPORTED_SCHEMA_KEYWORDS
     for name in order:
@@ -332,6 +352,8 @@ def test_prompt_states_the_card_rules() -> None:
         "A fit needs support in both",
         "A mismatch needs a known fact on both sides",
         "never guess it",
+        "exact words copied from the job description",
+        "never infer one",
         "90+ near-perfect, 70-89 strong, 50-69 partial, below 50 poor",
     ):
         assert rule in SCORING_INSTRUCTIONS
@@ -362,3 +384,54 @@ def test_prompt_has_three_examples_that_already_pass_validation() -> None:
         assert clean_note_items(example.mismatches, 2) == tuple(example.mismatches)
         assert clean_not_stated(example.not_stated) == tuple(example.not_stated)
         assert clean_verdict(example.verdict) == example.verdict
+    assert any(example.eligibility.bond is not None for example in examples)
+    jobs = re.findall(r"<job>(.*?)</job>", SCORING_INSTRUCTIONS)
+    for job, example in zip(jobs, examples, strict=True):
+        assert ground(example.eligibility, job) == example.eligibility
+
+
+BOND_RULES = NO_ELIGIBILITY_RULES.model_copy(
+    update={"bond": Bond(quote="24-month bond", months=24, penalty_text=None)}
+)
+
+
+async def test_a_shortlisted_assessment_carries_the_second_calls_eligibility() -> None:
+    backend = ScriptedBackend(fit_score(score=70), fit_score(score=84, eligibility=BOND_RULES))
+    assessment = await make_scorer(backend).score(job_record(), lambda score: None)
+    assert assessment.eligibility == BOND_RULES
+
+
+async def test_a_first_pass_only_assessment_carries_its_eligibility() -> None:
+    backend = ScriptedBackend(fit_score(score=40, eligibility=BOND_RULES))
+    assessment = await make_scorer(backend).score(job_record(), lambda score: None)
+    assert assessment.eligibility == BOND_RULES
+
+
+async def test_scoring_leaves_room_for_the_eligibility_output() -> None:
+    backend = ScriptedBackend(fit_score(score=40))
+    await make_scorer(backend).score(job_record(), lambda score: None)
+    assert backend.requests[0].max_output_tokens == MAX_SCORING_OUTPUT_TOKENS == 1500
+
+
+def test_prompt_and_schema_say_a_fee_is_only_money_the_applicant_must_pay() -> None:
+    fee_description = FitScore.model_json_schema()["$defs"]["Eligibility"]["properties"][
+        "fee_requested"
+    ]["description"]
+    for wording in (
+        "asks the applicant to pay money",
+        "registration, training, deposit, joining, processing, kit or interview-slot fee",
+        "pay-to-apply, pay-to-interview or pay-to-join",
+        '"no registration fee"',
+        '"we do not charge any fee"',
+        "means salary or other compensation",
+    ):
+        assert wording in fee_description
+    prompt = " ".join(SCORING_INSTRUCTIONS.split())
+    for rule in (
+        "only when the job asks the candidate to pay money",
+        "registration, training, deposit, joining, processing, kit, interview slot",
+        '"no registration fee"',
+        '"we don\'t charge any fee"',
+        'salary or "pay" meaning compensation',
+    ):
+        assert rule in prompt
