@@ -771,6 +771,7 @@ def _fact_text(value: object) -> str:
 
 
 def _leaks_never_disclosed(text: str, profile: Profile) -> bool:
+    lowered = text.casefold()
     text_numbers = set(_numbers(text))
     for value in profile.never_disclosed_values():
         if not value:
@@ -780,9 +781,12 @@ def _leaks_never_disclosed(text: str, profile: Profile) -> bool:
             number = float(value)
             if number in text_numbers or number * _LAKH in text_numbers:
                 return True
-        elif re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text, re.IGNORECASE):
+        elif value.casefold() in lowered:
             return True
-    return False
+    return any(
+        re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.IGNORECASE)
+        for word in profile.never_disclosed_words()
+    )
 
 
 def _has_unlisted_link(text: str, cited_values: str) -> bool:

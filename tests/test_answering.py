@@ -994,7 +994,23 @@ def test_education_values_are_not_leaks_when_education_is_disclosable() -> None:
     assert validate_claude_answer(answer, question, fresher_profile()) is None
 
 
-def test_never_disclosed_text_values_match_whole_words_only() -> None:
+@pytest.mark.parametrize("text", ["I work at AcmeCorp", "Ex-Acme_Labs engineer", "acme"])
+def test_other_never_disclosed_text_values_still_match_inside_words(text: str) -> None:
+    base = make_profile()
+    extra = {**base.facts.extra, "current_employer": "Acme"}
+    profile = base.model_copy(
+        update={
+            "facts": base.facts.model_copy(update={"extra": extra}),
+            "never_disclose": ["current_ctc_lpa", "extra.current_employer"],
+        }
+    )
+    answer = claude(text, ["highest_education"])
+    assert validate_claude_answer(answer, text_q("About you"), profile) == (
+        "contains a never-disclose value"
+    )
+
+
+def test_never_disclosed_education_names_match_whole_words_only() -> None:
     base = fresher_profile()
     graduation = base.facts.education[0].model_copy(update={"stream": "IT"})
     facts = base.facts.model_copy(update={"education": [graduation, base.facts.education[1]]})

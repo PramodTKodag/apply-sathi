@@ -216,21 +216,31 @@ class Profile(_Strict):
             if key == "preferred_locations":
                 elements = [location.name for location in self.facts.preferred_locations]
             elif key == "education":
+                # Only the figures; the degree and stream names are in never_disclosed_words.
                 elements = [
                     item
                     for entry in self.facts.education
-                    for item in (
-                        entry.degree,
-                        entry.stream,
-                        entry.passing_year,
-                        entry.score.value,
-                        entry.percentage,
-                    )
+                    for item in (entry.passing_year, entry.score.value, entry.percentage)
                 ]
             else:
                 elements = value if isinstance(value, list | tuple) else [value]
             values.extend(_format_fact(item) for item in elements if item is not None)
         return values
+
+    def never_disclosed_words(self) -> list[str]:
+        """Hidden degree and stream names, to be matched as whole words only.
+
+        A stream such as "IT" would otherwise be found inside "with". Every other hidden
+        text value is in never_disclosed_values and is matched anywhere in an answer.
+        """
+        if "education" not in self.never_disclose:
+            return []
+        return [
+            name
+            for entry in self.facts.education
+            for name in (entry.degree, entry.stream)
+            if name is not None
+        ]
 
 
 class PortalConfig(_Strict):

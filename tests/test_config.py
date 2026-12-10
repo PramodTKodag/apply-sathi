@@ -419,12 +419,12 @@ def test_never_disclosed_education_flattens_to_each_value(
         data["never_disclose"] = ["education"]
 
     profile = load_config(make_project(mutate)).profile
-    assert profile.never_disclosed_values() == [
-        "B.Tech",
-        "Computer Science",
-        "2026",
-        "8.25",
-        "77.5",
-        "2022",
-        "88.4",
-    ]
+    assert profile.never_disclosed_values() == ["2026", "8.25", "77.5", "2022", "88.4"]
+    assert profile.never_disclosed_words() == ["B.Tech", "Computer Science"]
+
+
+def test_no_never_disclosed_words_without_education_hidden(
+    make_project: Callable[..., Path],
+) -> None:
+    profile = load_config(make_project(fresher_profile)).profile
+    assert profile.never_disclosed_words() == []
