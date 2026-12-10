@@ -1447,3 +1447,35 @@ async def test_wait_for_link_reports_telegram_errors_as_unavailable() -> None:
     bot = FakeBot([], error=NetworkError("offline"))
     with pytest.raises(TelegramUnavailable):
         await wait_for_link(bot, timeout_seconds=5, poll_seconds=0)  # type: ignore[arg-type]
+
+
+def test_card_shows_each_eligibility_check_after_the_experience_line() -> None:
+    job = job_record(
+        status=JobStatus.PENDING_APPROVAL,
+        final_score=82,
+        track="Backend",
+        eligibility_checks=("Degree: B.Tech in CSE or IT only", "⚠️ Bond: 24 months, <Rs 2 lakh>"),
+    )
+    lines = card_text(job).splitlines()
+    experience = next(n for n, line in enumerate(lines) if line.startswith("Experience: "))
+    assert lines[experience + 1 : experience + 3] == [
+        "Check: Degree: B.Tech in CSE or IT only",
+        "Check: ⚠️ Bond: 24 months, &lt;Rs 2 lakh&gt;",
+    ]
+
+
+def test_card_without_eligibility_checks_has_no_check_lines() -> None:
+    assert "\nCheck: " not in card_text(job_record(final_score=82))
+
+
+def test_card_drops_eligibility_checks_that_would_pass_the_telegram_limit() -> None:
+    job = job_record(
+        status=JobStatus.PENDING_APPROVAL,
+        final_score=80,
+        eligibility_checks=tuple(f"check {n} " + "&" * 120 for n in range(60)),
+    )
+    text = card_text(job)
+    assert len(text) <= MAX_CARD_CHARS
+    assert "Check: check 0 " in text
+    assert "check 59 " not in text
+    assert text.endswith("Updated 14:02")

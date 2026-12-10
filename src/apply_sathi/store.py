@@ -137,6 +137,7 @@ class JobRecord:
     mismatches: tuple[str, ...]
     not_stated: tuple[NotStatedFact, ...]
     verdict: str
+    eligibility_checks: tuple[str, ...]
     telegram_message_id: int | None
     approval_sent_at: datetime | None
     apply_attempts: int
@@ -165,6 +166,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     mismatches TEXT NOT NULL DEFAULT '[]',
     not_stated TEXT NOT NULL DEFAULT '[]',
     verdict TEXT NOT NULL DEFAULT '',
+    eligibility_checks TEXT NOT NULL DEFAULT '[]',
     telegram_message_id INTEGER,
     approval_sent_at TEXT,
     apply_attempts INTEGER NOT NULL DEFAULT 0,
@@ -207,6 +209,12 @@ CREATE TABLE IF NOT EXISTS search_runs (
 );
 """
 
+# Columns added to `jobs` after the first release, as (name, SQL definition). Opening an older
+# database adds the missing ones; existing rows keep their data and get the default.
+_ADDED_JOB_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("eligibility_checks", "TEXT NOT NULL DEFAULT '[]'"),
+)
+
 
 class Store:
     def __init__(
@@ -216,7 +224,14 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)
+        self._add_missing_job_columns()
         self._clock = clock
+
+    def _add_missing_job_columns(self) -> None:
+        present = {row["name"] for row in self._db.execute("PRAGMA table_info(jobs)")}
+        for name, definition in _ADDED_JOB_COLUMNS:
+            if name not in present:
+                self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
 
     @classmethod
     def open(cls, path: Path) -> Store:
@@ -363,12 +378,13 @@ class Store:
         mismatches: Iterable[str],
         not_stated: Iterable[NotStatedFact],
         verdict: str,
+        eligibility_checks: Iterable[str] = (),
     ) -> None:
         with self._transaction() as db:
             self._move(db, job_id, JobStatus.SCORED, "")
             db.execute(
                 "UPDATE jobs SET final_score = ?, track = ?, fits = ?, mismatches = ?, "
-                "not_stated = ?, verdict = ? WHERE id = ?",
+                "not_stated = ?, verdict = ?, eligibility_checks = ? WHERE id = ?",
                 (
                     final_score,
                     track,
@@ -376,6 +392,7 @@ class Store:
                     json.dumps(list(mismatches)),
                     json.dumps(list(not_stated)),
                     verdict,
+                    json.dumps(list(eligibility_checks)),
                     job_id,
                 ),
             )
@@ -569,6 +586,7 @@ def _to_record(row: sqlite3.Row) -> JobRecord:
         mismatches=tuple(json.loads(row["mismatches"])),
         not_stated=tuple(json.loads(row["not_stated"])),
         verdict=row["verdict"],
+        eligibility_checks=tuple(json.loads(row["eligibility_checks"])),
         telegram_message_id=row["telegram_message_id"],
         approval_sent_at=None if sent_at is None else datetime.fromisoformat(sent_at),
         apply_attempts=int(row["apply_attempts"]),

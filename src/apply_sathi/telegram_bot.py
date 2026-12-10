@@ -344,6 +344,11 @@ def format_job_card(job: JobRecord, *, dry_run: bool, updated_at: datetime) -> s
         f" · Track: {_html_field(job.track or 'none')}",
     ]
     footer = f"Updated {updated_at:%H:%M}"
+    for check in job.eligibility_checks:
+        line = f"Check: {_html_field(check, MAX_FIELD_CHARS)}"
+        if len("\n".join([*lines, line, footer])) > MAX_CARD_CHARS:
+            break  # the rest would push the card past Telegram's limit
+        lines.append(line)
     room = MAX_CARD_CHARS - len("\n".join([*lines, footer])) - 2
     if notes := _notes_block(job, room):
         lines.append(notes)
