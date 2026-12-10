@@ -37,6 +37,9 @@ from apply_sathi.launch_agent import install, plist_path, render_plist, uninstal
 from apply_sathi.logging_setup import RedactingFilter, setup_logging
 from apply_sathi.portals.base import PageLayoutChanged, PortalBlocked
 from apply_sathi.portals.registry import build_portal
+from apply_sathi.profile_commands import profile_create, profile_list
+from apply_sathi.profiles import ProfileError, profile_root, profiles_dir, resolve_profile
+from apply_sathi.run_lock import RunLockBusy, hold_run_lock
 from apply_sathi.runtime import (
     StartupProblem,
     check_report,
@@ -52,7 +55,7 @@ logger = logging.getLogger(__name__)
 
 EX_OK, EX_FAILED, EX_CONFIG = 0, 1, 78
 LINK_TIMEOUT_SECONDS = 300
-CONFIG_FILES = ("profile", "search")
+LOCKED_COMMANDS = frozenset({"run", "dry-run", "login", "inspect", "telegram"})
 SECRET_TARGETS = {
     "telegram": SecretName.TELEGRAM_BOT_TOKEN,
     "anthropic": SecretName.ANTHROPIC_API_KEY,
@@ -71,6 +74,14 @@ BROWSER_CLOSED_HINT = (
 )
 
 
+def _profile_option() -> argparse.ArgumentParser:
+    parent = argparse.ArgumentParser(add_help=False)
+    parent.add_argument(
+        "--profile", metavar="ID", help="profile to use (default: the active profile)"
+    )
+    return parent
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="apply-sathi",
@@ -79,29 +90,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"apply-sathi {__version__}")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="project folder")
     parser.add_argument("--verbose", action="store_true", help="debug logging")
+    profile_option = _profile_option()
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init", help="create config files from the examples")
+    profile = commands.add_parser("profile", help="create, list and switch profiles")
+    profile_commands = profile.add_subparsers(dest="profile_command", required=True)
+    profile_commands.add_parser("create", help="create a profile from the examples").add_argument(
+        "profile_id", metavar="ID"
+    )
+    profile_commands.add_parser("list", help="show every profile and its queue")
     secrets = commands.add_parser("secrets", help="manage Keychain secrets")
     secrets_commands = secrets.add_subparsers(dest="secrets_command", required=True)
-    secrets_set = secrets_commands.add_parser("set", help="save a secret to Keychain")
+    secrets_set = secrets_commands.add_parser(
+        "set", help="save a secret to Keychain", parents=[profile_option]
+    )
     secrets_set.add_argument("target", choices=sorted(SECRET_TARGETS))
     telegram = commands.add_parser("telegram", help="Telegram setup")
     telegram_commands = telegram.add_subparsers(dest="telegram_command", required=True)
-    telegram_commands.add_parser("link", help="link your Telegram account to the bot")
+    telegram_commands.add_parser(
+        "link", help="link your Telegram account to the bot", parents=[profile_option]
+    )
     for name, help_text in (
         ("login", "log in to a portal in the apply-sathi browser"),
         ("inspect", "check a portal's page selectors on the live site"),
     ):
-        command = commands.add_parser(name, help=help_text)
+        command = commands.add_parser(name, help=help_text, parents=[profile_option])
         command.add_argument("portal", nargs="?", help="portal name (default: first enabled)")
     for name, help_text in (
         ("resume", "clear a pause"),
         ("check", "check everything `run` needs"),
         ("dry-run", "search and score once; never apply"),
         ("run", "run the service"),
-        ("install-service", "start the service at login with launchd"),
-        ("uninstall-service", "stop and remove the launchd service"),
         ("status", "show today's progress and queue"),
+    ):
+        commands.add_parser(name, help=help_text, parents=[profile_option])
+    for name, help_text in (
+        ("install-service", "start the active profile's service at login with launchd"),
+        ("uninstall-service", "stop and remove the launchd service"),
     ):
         commands.add_parser(name, help=help_text)
     return parser
@@ -110,22 +134,31 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     args = build_parser().parse_args(argv)
-    root: Path = args.root.resolve()
-    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(root / PLAYWRIGHT_BROWSERS_DIRNAME))
+    repo_root: Path = args.root.resolve()
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(repo_root / PLAYWRIGHT_BROWSERS_DIRNAME))
     try:
-        return _dispatch(args, root)
+        return _dispatch(args, repo_root)
     except EOFError:  # stdin closed: every prompt counts as a "no"
         print("No input; cancelled.", file=sys.stderr)
         return EX_FAILED
 
 
-def _dispatch(args: argparse.Namespace, root: Path) -> int:
-    if args.command == "init":
-        return _init(root)
+def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
+    if args.command == "profile":
+        if args.profile_command == "create":
+            return profile_create(repo_root, args.profile_id)
+        return profile_list(repo_root)
+    if args.command == "uninstall-service":
+        return _uninstall_service()
+    try:
+        profile_id = resolve_profile(repo_root, getattr(args, "profile", None))
+    except ProfileError as exc:
+        print(exc, file=sys.stderr)
+        return EX_CONFIG
     if args.command == "secrets":
         return _secrets_set(SECRET_TARGETS[args.target])
     try:
-        config = load_config(root)
+        config = load_config(profile_root(repo_root, profile_id))
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG
@@ -140,34 +173,24 @@ def _dispatch(args: argparse.Namespace, root: Path) -> int:
         "dry-run": lambda: _service(config, secrets, redactor, dry_run=True),
         "run": lambda: _service(config, secrets, redactor, dry_run=False),
         "install-service": lambda: _install_service(config, secrets),
-        "uninstall-service": _uninstall_service,
         "status": lambda: _status(config),
     }
-    return handlers[args.command]()
+    if args.command not in LOCKED_COMMANDS:
+        return handlers[args.command]()
+    try:
+        with hold_run_lock(profiles_dir(repo_root), profile_id):
+            return handlers[args.command]()
+    except RunLockBusy as exc:
+        logger.error("%s", exc)
+        print(
+            f"{exc}. Stop it first: `apply-sathi uninstall-service`, or Ctrl-C in the "
+            "terminal running it.",
+            file=sys.stderr,
+        )
+        return EX_CONFIG
 
 
 # ---- setup ---------------------------------------------------------------------------------
-
-
-def _init(root: Path) -> int:
-    config_dir = root / "config"
-    for name in CONFIG_FILES:
-        example, target = config_dir / f"{name}.example.yaml", config_dir / f"{name}.yaml"
-        if target.exists():
-            print(f"kept     {target} (already exists)")
-        elif example.exists():
-            with target.open("xb") as created:  # exclusive: never overwrites
-                created.write(example.read_bytes())
-            target.chmod(0o600)
-            print(f"created  {target}")
-        else:
-            print(f"missing  {example}", file=sys.stderr)
-            return EX_FAILED
-    data_dir = root / "data"
-    data_dir.mkdir(mode=0o700, exist_ok=True)
-    data_dir.chmod(0o700)
-    print("Next: fill in config/profile.yaml and config/search.yaml, then follow the README.")
-    return EX_OK
 
 
 def _secrets_set(name: SecretName) -> int:
