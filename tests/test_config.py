@@ -397,3 +397,34 @@ def test_fresher_facts_sent_to_claude_include_education_and_status(
 def test_empty_education_is_not_sent_to_claude(make_project: Callable[..., Path]) -> None:
     disclosable = load_config(make_project()).profile.disclosable_facts()
     assert "education" not in disclosable
+
+
+def test_a_fresher_zero_ctc_is_not_a_never_disclose_value(
+    make_project: Callable[..., Path],
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        fresher_profile(data)
+        data["never_disclose"] = ["current_ctc_lpa"]
+
+    profile = load_config(make_project(mutate)).profile
+    assert "current_ctc_lpa" not in profile.disclosable_facts()
+    assert profile.never_disclosed_values() == []
+
+
+def test_never_disclosed_education_flattens_to_each_value(
+    make_project: Callable[..., Path],
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        fresher_profile(data)
+        data["never_disclose"] = ["education"]
+
+    profile = load_config(make_project(mutate)).profile
+    assert profile.never_disclosed_values() == [
+        "B.Tech",
+        "Computer Science",
+        "2026",
+        "8.25",
+        "77.5",
+        "2022",
+        "88.4",
+    ]

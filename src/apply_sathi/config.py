@@ -211,8 +211,22 @@ class Profile(_Strict):
             if key not in flat:
                 continue
             value = flat[key]
+            if key == "current_ctc_lpa" and value == 0:
+                continue  # a fresher's zero CTC is no secret, and "0" is in many plain answers
             if key == "preferred_locations":
                 elements = [location.name for location in self.facts.preferred_locations]
+            elif key == "education":
+                elements = [
+                    item
+                    for entry in self.facts.education
+                    for item in (
+                        entry.degree,
+                        entry.stream,
+                        entry.passing_year,
+                        entry.score.value,
+                        entry.percentage,
+                    )
+                ]
             else:
                 elements = value if isinstance(value, list | tuple) else [value]
             values.extend(_format_fact(item) for item in elements if item is not None)

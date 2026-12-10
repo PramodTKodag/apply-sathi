@@ -9,7 +9,9 @@ from apply_sathi.answering import (
     AnswerResolver,
     AnswerSource,
     ClaudeAnswer,
+    HandToHuman,
     ResolvedAnswer,
+    always_for_human,
     choices_problem,
     match_choices,
     match_reply,
@@ -18,7 +20,7 @@ from apply_sathi.answering import (
     validate_claude_answer,
 )
 from apply_sathi.claude.backend import ClaudeTransient
-from apply_sathi.config import Facts, PreferredLocation, Profile
+from apply_sathi.config import EducationEntry, EducationScore, Facts, PreferredLocation, Profile
 from apply_sathi.portals.base import Question, QuestionKind, decode_choices, encode_choices
 from apply_sathi.store import Store
 from fakes import ScriptedBackend, job_record
@@ -42,6 +44,40 @@ def make_profile() -> Profile:
         highest_education="B.E. Computer Engineering (2016)",
         skill_years={"python": 6, "next.js": 4},
         extra={"github": "https://github.com/example"},
+    )
+    return Profile(
+        reviewed=True,
+        resume_path=Path("Resume.pdf"),
+        facts=facts,
+        never_disclose=["current_ctc_lpa"],
+    )
+
+
+def fresher_profile() -> Profile:
+    facts = Facts(
+        work_status="fresher",
+        total_experience_years=0,
+        current_ctc_lpa=0,
+        expected_ctc_lpa=4.5,
+        notice_period_days=0,
+        current_location="Chennai",
+        active_backlogs=0,
+        education_gap_years=0,
+        education=[
+            EducationEntry(
+                level="graduation",
+                degree="B.Tech",
+                stream="Computer Science",
+                passing_year=2026,
+                score=EducationScore(value=8.25, scale="cgpa_10"),
+                percentage=77.5,
+            ),
+            EducationEntry(
+                level="class_12",
+                passing_year=2022,
+                score=EducationScore(value=88.4, scale="percent"),
+            ),
+        ],
     )
     return Profile(
         reviewed=True,
@@ -261,11 +297,16 @@ RESUME_PATH = Path("/fake-project/Resume.pdf")
 
 
 def resolver(
-    store: Store, backend: ScriptedBackend, human: FakeHuman, *, confirm: bool = True
+    store: Store,
+    backend: ScriptedBackend,
+    human: FakeHuman,
+    *,
+    confirm: bool = True,
+    profile: Profile | None = None,
 ) -> AnswerResolver:
     return AnswerResolver(
         store=store,
-        profile=make_profile(),
+        profile=profile or make_profile(),
         resume_path=RESUME_PATH,
         backend=backend,
         answer_model="claude-sonnet-5-5",
@@ -744,3 +785,189 @@ async def test_multi_choice_questions_skip_the_single_value_rules() -> None:
         "What is your notice period?", QuestionKind.MULTI_CHOICE, ("15 days", "30 days")
     )
     assert rule_answer(question, make_profile().facts) is None
+
+
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        (text_q("What is your current CTC?"), "0"),
+        (choice_q("Current CTC", "Fresher", "0-3 Lakhs", "3-6 Lakhs"), "Fresher"),
+        (choice_q("Current CTC (in lakhs)", "0", "1-3", "3-6"), "0"),
+        (choice_q("Current CTC", "N/A", "0-3 Lakhs"), "N/A"),
+        (choice_q("Total experience", "Fresher", "0-1 years", "1-3 years"), "Fresher"),
+        (text_q("Total experience in years"), "0"),
+        (text_q("Current employer"), "Not Applicable"),
+        (choice_q("Current designation", "Not Applicable", "Intern", "Engineer"), "Not Applicable"),
+        (text_q("Graduation CGPA (out of 10)"), "8.25"),
+        (text_q("Graduation percentage"), "77.5"),
+        (text_q("12th percentage"), "88.4"),
+        (text_q("Year of passing graduation"), "2026"),
+        (choice_q("Graduation passing year", "2025", "2026", "2027"), "2026"),
+        (text_q("Graduation stream"), "Computer Science"),
+        (text_q("Graduation degree"), "B.Tech"),
+        (text_q("How many active backlogs do you have?"), "0"),
+        (choice_q("Do you have any active backlogs?", "Yes", "No"), "No"),
+        (choice_q("Do you have any gap in education?", "Yes", "No"), "No"),
+        (text_q("Education gap in years"), "0"),
+    ],
+)
+def test_fresher_rules(question: Question, answer: str) -> None:
+    resolved = rule_answer(question, fresher_profile().facts)
+    assert isinstance(resolved, ResolvedAnswer)
+    assert resolved.text == answer
+    assert resolved.source is AnswerSource.RULE
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        choice_q("Current CTC", "0-3 Lakhs", "3-6 Lakhs"),
+        choice_q("Current employer", "Acme Corp", "Globex"),
+        text_q("Graduation marks"),
+        text_q("Graduation CGPA"),
+        text_q("12th CGPA (out of 10)"),
+        text_q("Percentage in graduation or post graduation"),
+        text_q("Graduation degree percentage"),
+        text_q("Passing year"),
+        text_q("Diploma percentage"),
+        choice_q("Graduation percentage", "Below 60%", "60-75%", "Above 75%"),
+        choice_q("Graduation passing year", "2024", "2025"),
+        text_q("Do you have 60% in graduation?"),
+        text_q("Do you have any backlogs?"),
+        text_q("Please explain your education gap"),
+        # An unclear level: the owner says which qualification counts, not Claude.
+        text_q("What is your highest qualification?"),
+        text_q("Which degree have you completed?"),
+        text_q("What was your stream?"),
+        # Marks the field words alone would miss, and marks for more than one level.
+        text_q("What grades did you get in 12th?"),
+        text_q("Graduation SGPA"),
+        text_q("10th and 12th percentage"),
+        text_q("Aggregate marks in class 10, class 12 and graduation"),
+        Question(
+            text="Which of these marks criteria do you meet?",
+            kind=QuestionKind.MULTI_CHOICE,
+            options=("60% or above in 10th", "60% or above in 12th"),
+        ),
+    ],
+)
+def test_fresher_questions_the_rules_hand_to_the_owner(question: Question) -> None:
+    assert isinstance(rule_answer(question, fresher_profile().facts), HandToHuman)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        choice_q("Graduation stream", "CSE", "ECE"),
+        text_q("Are you currently employed?"),
+        Question(
+            text="Which languages do you know?",
+            kind=QuestionKind.MULTI_CHOICE,
+            options=("English", "Hindi", "Tamil"),
+        ),
+    ],
+)
+def test_fresher_questions_left_to_claude(question: Question) -> None:
+    assert rule_answer(question, fresher_profile().facts) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        text_q("Graduation percentage"),
+        text_q("How many active backlogs do you have?"),
+        text_q("Education gap in years"),
+        text_q("Current employer"),
+        choice_q("Total experience", "Fresher", "1-3 years", "6+ years"),
+        choice_q("Current CTC", "Fresher", "10-20 Lakhs"),
+        text_q("What grades did you get in 12th?"),
+        text_q("Which degree have you completed?"),
+    ],
+)
+def test_new_rules_stay_silent_for_an_experienced_profile(question: Question) -> None:
+    assert rule_answer(question, make_profile().facts) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        choice_q("Are you willing to sign a service bond of 2 years?", "Yes", "No"),
+        text_q("Do you accept the service agreement?"),
+        choice_q("Are you willing to sign the employment contract?", "Yes", "No"),
+        Question(
+            text="Declaration",
+            kind=QuestionKind.MULTI_CHOICE,
+            options=("I hereby declare that the details above are true",),
+        ),
+        choice_q("Terms and conditions", "I agree", "I do not agree"),
+        text_q("Type 'I consent' to continue"),
+        text_q("I certify that the information given is correct"),
+    ],
+)
+def test_bond_and_declaration_questions_always_go_to_the_owner(question: Question) -> None:
+    assert always_for_human(question) is not None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        text_q("What is your notice period?"),
+        choice_q("Do you agree to relocate?", "Yes", "No"),
+        text_q("Years of experience with bonds and fixed income"),
+    ],
+)
+def test_ordinary_questions_are_not_forced_to_the_owner(question: Question) -> None:
+    assert always_for_human(question) is None
+
+
+async def test_a_bond_question_skips_saved_answers_and_claude_and_is_not_saved() -> None:
+    store = Store.in_memory()
+    question = choice_q("Are you willing to sign a 2-year service bond?", "Yes", "No")
+    store.save_answer(question_key(question), question.text, "Yes", "human")
+    backend, human = ScriptedBackend(), FakeHuman("No")
+    answer = await resolver(store, backend, human).resolve(job_record(), question)
+    assert answer == ResolvedAnswer("No", AnswerSource.HUMAN)
+    assert human.asked == [(question, None)]
+    assert backend.requests == []
+    assert store.saved_answer(question_key(question)) == "Yes"
+
+
+async def test_a_rule_hand_off_asks_the_owner_without_calling_claude() -> None:
+    store = Store.in_memory()
+    question = choice_q("Current CTC", "0-3 Lakhs", "3-6 Lakhs")
+    backend, human = ScriptedBackend(), FakeHuman("0-3 Lakhs")
+    answer = await resolver(store, backend, human, profile=fresher_profile()).resolve(
+        job_record(), question
+    )
+    assert answer == ResolvedAnswer("0-3 Lakhs", AnswerSource.HUMAN)
+    assert human.asked == [(question, None)]
+    assert backend.requests == []
+    assert store.saved_answer(question_key(question)) == "0-3 Lakhs"
+
+
+def test_claude_may_cite_the_education_block() -> None:
+    answer = claude("B.Tech in Computer Science, 2026", ["education"])
+    question = text_q("What is your highest qualification?")
+    assert validate_claude_answer(answer, question, fresher_profile()) is None
+
+
+def test_a_fresher_zero_ctc_is_not_treated_as_a_secret() -> None:
+    answer = claude("0", ["total_experience_years"])
+    question = text_q("How many internships have you completed?")
+    assert validate_claude_answer(answer, question, fresher_profile()) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["I hold a B.Tech", "Computer Science", "Graduated in 2026", "CGPA 8.25"]
+)
+def test_never_disclosed_education_values_are_caught(text: str) -> None:
+    profile = fresher_profile().model_copy(update={"never_disclose": ["education"]})
+    answer = claude(text, ["work_status"])
+    question = text_q("Tell us about yourself")
+    assert validate_claude_answer(answer, question, profile) == "contains a never-disclose value"
+
+
+def test_education_values_are_not_leaks_when_education_is_disclosable() -> None:
+    answer = claude("2026", ["education"])
+    question = text_q("In which year will you be available to join?")
+    assert validate_claude_answer(answer, question, fresher_profile()) is None
