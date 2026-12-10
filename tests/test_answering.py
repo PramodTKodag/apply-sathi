@@ -805,6 +805,9 @@ async def test_multi_choice_questions_skip_the_single_value_rules() -> None:
         (choice_q("Graduation passing year", "2025", "2026", "2027"), "2026"),
         (text_q("Graduation stream"), "Computer Science"),
         (text_q("Graduation degree"), "B.Tech"),
+        (text_q("Graduation score in %"), "77.5"),
+        (text_q("Graduation branch"), "Computer Science"),
+        (text_q("What is your current employer name?"), "Not Applicable"),
         (text_q("How many active backlogs do you have?"), "0"),
         (choice_q("Do you have any active backlogs?", "Yes", "No"), "No"),
         (choice_q("Do you have any gap in education?", "Yes", "No"), "No"),
@@ -834,6 +837,8 @@ def test_fresher_rules(question: Question, answer: str) -> None:
         choice_q("Graduation passing year", "2024", "2025"),
         text_q("Do you have 60% in graduation?"),
         text_q("Do you have any backlogs?"),
+        choice_q("Do you have any current or past backlogs?", "Yes", "No"),
+        text_q("How many backlogs (active or cleared) do you have?"),
         text_q("Please explain your education gap"),
         # An unclear level: the owner says which qualification counts, not Claude.
         text_q("What is your highest qualification?"),
@@ -842,6 +847,8 @@ def test_fresher_rules(question: Question, answer: str) -> None:
         # Marks the field words alone would miss, and marks for more than one level.
         text_q("What grades did you get in 12th?"),
         text_q("Graduation SGPA"),
+        text_q("Academic score"),
+        text_q("Board exam grade"),
         text_q("10th and 12th percentage"),
         text_q("Aggregate marks in class 10, class 12 and graduation"),
         Question(
@@ -860,6 +867,15 @@ def test_fresher_questions_the_rules_hand_to_the_owner(question: Question) -> No
     [
         choice_q("Graduation stream", "CSE", "ECE"),
         text_q("Are you currently employed?"),
+        text_q("Why are you interested in the current role?"),
+        text_q("How did you hear about the current role?"),
+        text_q("What interests you about the present company?"),
+        text_q("HackerRank score"),
+        choice_q("Are you willing to travel 50% of the time?", "Yes", "No"),
+        text_q("Preferred branch office"),
+        text_q("What percentage hike do you expect?"),
+        choice_q("Is your graduation in Computer Science?", "Yes", "No"),
+        choice_q("Is your graduation stream Computer Science?", "Yes", "No"),
         Question(
             text="Which languages do you know?",
             kind=QuestionKind.MULTI_CHOICE,
@@ -902,6 +918,7 @@ def test_new_rules_stay_silent_for_an_experienced_profile(question: Question) ->
         choice_q("Terms and conditions", "I agree", "I do not agree"),
         text_q("Type 'I consent' to continue"),
         text_q("I certify that the information given is correct"),
+        choice_q("Please confirm", "I agree to the terms"),
     ],
 )
 def test_bond_and_declaration_questions_always_go_to_the_owner(question: Question) -> None:
@@ -913,7 +930,11 @@ def test_bond_and_declaration_questions_always_go_to_the_owner(question: Questio
     [
         text_q("What is your notice period?"),
         choice_q("Do you agree to relocate?", "Yes", "No"),
+        text_q("Do you agree to relocate?"),
         text_q("Years of experience with bonds and fixed income"),
+        choice_q("Are you willing to work in rotational shifts?", "I agree", "I disagree"),
+        choice_q("Are you okay with night shifts?", "I agree", "I don't agree"),
+        choice_q("Do you have experience in bond trading?", "Yes", "No"),
     ],
 )
 def test_ordinary_questions_are_not_forced_to_the_owner(question: Question) -> None:
@@ -971,3 +992,19 @@ def test_education_values_are_not_leaks_when_education_is_disclosable() -> None:
     answer = claude("2026", ["education"])
     question = text_q("In which year will you be available to join?")
     assert validate_claude_answer(answer, question, fresher_profile()) is None
+
+
+def test_never_disclosed_text_values_match_whole_words_only() -> None:
+    base = fresher_profile()
+    graduation = base.facts.education[0].model_copy(update={"stream": "IT"})
+    facts = base.facts.model_copy(update={"education": [graduation, base.facts.education[1]]})
+    profile = base.model_copy(update={"facts": facts, "never_disclose": ["education"]})
+    question = text_q("Tell us about yourself")
+    assert (
+        validate_claude_answer(
+            claude("Happy to work with the team", ["work_status"]), question, profile
+        )
+        is None
+    )
+    leaked = validate_claude_answer(claude("Stream: IT", ["work_status"]), question, profile)
+    assert leaked == "contains a never-disclose value"

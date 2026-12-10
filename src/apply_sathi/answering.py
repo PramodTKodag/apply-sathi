@@ -163,15 +163,29 @@ _LAKH = 100_000
 _NONE_OPTIONS = frozenset({"none", "none of the above"})
 # Asked of the owner for every user: never filled automatically, never saved.
 _BOND_QUESTION = re.compile(r"\bbond\b|\bservice agreement\b|\bwilling to sign\b")
-_DECLARATION = re.compile(r"\bi (?:hereby )?(?:declare|certify|agree|consent)\b")
+# A bond as a financial instrument, not a service bond the candidate signs.
+_FINANCIAL_BOND = re.compile(
+    r"\bbond (?:trading|trader|markets?|pricing|yields?|portfolios?|funds?|desk|valuation"
+    r"|issuance|investments?|analytics)\b|\b(?:government|corporate|municipal|treasury) bond\b"
+)
+_DECLARATION_QUESTION = re.compile(
+    r"\bi (?:hereby )?(?:declare|certify|agree|consent)\b"
+    r"|\b(?:declaration|terms (?:and|&) conditions|terms of (?:use|service)|privacy policy)\b"
+)
+# An option that is itself a declaration; a bare "I agree" may just answer a yes/no question.
+_DECLARATION_OPTION = re.compile(
+    r"\bi (?:hereby )?(?:declare|certify|consent)\b"
+    r"|\bi (?:hereby )?agree (?:that|to the|with the)\b"
+)
 FRESHER_NOT_APPLICABLE = "Not Applicable"
 # An option a fresher picks for current CTC, employer or designation.
 _NOT_APPLICABLE_OPTION = re.compile(r"\bfresher\b|\bnot applicable\b|\bn/?a\b")
 _ZERO_OPTION = re.compile(r"0(?:\.0+)?")
 _FRESHER_OPTION = re.compile(r"\bfresher\b")
+# Asks for the candidate's own employer or designation, not about the hiring company or role.
 _CURRENT_EMPLOYMENT = re.compile(
-    r"\b(?:current|present)\b.*"
-    r"\b(?:employer|company|organi[sz]ation|designation|job title|role)\b"
+    r"(?:^|\b(?:your|of) )(?:current|present) "
+    r"(?:employer|company|organi[sz]ation|designation|job title)(?: name)?\b"
 )
 _EDUCATION_LEVELS: tuple[tuple[EducationLevel, re.Pattern[str]], ...] = (
     (
@@ -197,21 +211,30 @@ _EDUCATION_LEVELS: tuple[tuple[EducationLevel, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:10th|class 10|class x|ssc|matriculation|(?<!higher )secondary school)\b"),
     ),
 )
-# Any wording that asks for marks: such a question is never left to Claude.
-_MARKS = re.compile(
-    r"\b(?:percentage|percent|marks?|cgpa|sgpa|gpa|grades?|scores?|scored|aggregate)\b|%"
-)
-_EDUCATION_FIELDS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("marks", _MARKS),
+# Marks words: any question using them is never left to Claude.
+_MARKS = re.compile(r"\b(?:marks?|cgpa|sgpa|gpa|aggregate)\b")
+_PERCENT_WORDS = re.compile(r"\b(?:percentage|percent)\b")
+# A percentage of pay, such as an expected hike, is not marks.
+_PAY_CONTEXT = re.compile(r"\b(?:hike|increment|raise|salary|ctc|package|compensation|pay)\b")
+# Words that mean marks, stream or degree only next to an education level or academic word.
+_LOOSE_MARKS = re.compile(r"\b(?:scores?|scored|grades?)\b|%")
+_ACADEMIC = re.compile(r"\b(?:academic|education|exam|board|semester)\b")
+# Each field: wording that always names it, and wording that names it only in an education context.
+_EDUCATION_FIELDS: tuple[tuple[str, re.Pattern[str], re.Pattern[str] | None], ...] = (
     (
         "passing_year",
         re.compile(
             r"\b(?:passing|passed out|pass out|batch|graduation year|year of graduation"
             r"|completion year|year of completion)\b"
         ),
+        None,
     ),
-    ("stream", re.compile(r"\b(?:stream|speciali[sz]ation|branch|major|discipline)\b")),
-    ("degree", re.compile(r"\b(?:degree|qualification|course)\b")),
+    (
+        "stream",
+        re.compile(r"\b(?:stream|speciali[sz]ation|major|discipline)\b"),
+        re.compile(r"\bbranch\b"),
+    ),
+    ("degree", re.compile(r"\b(?:degree|qualification)\b"), re.compile(r"\bcourse\b")),
 )
 # A wrong marks or year answer can fail a knockout check, so unclear ones go to the owner.
 _EXACT_EDUCATION_FIELDS = frozenset({"marks", "passing_year"})
@@ -221,6 +244,10 @@ _OUT_OF_10 = re.compile(r"(?:out of|/)\s*10\b|\b10[- ]point")
 _OUT_OF_4 = re.compile(r"(?:out of|/)\s*4\b|\b4[- ]point")
 _BACKLOGS = re.compile(r"\b(?:backlogs?|arrears?)\b")
 _ACTIVE_BACKLOGS = re.compile(r"\b(?:active|current|pending|live|ongoing)\b")
+# Wording that also counts cleared backlogs: an active-only answer would understate them.
+_ALL_BACKLOGS = re.compile(
+    r"\b(?:past|cleared|history|ever|total|overall|previous|any time|till date)\b"
+)
 _EDUCATION_GAP = re.compile(
     r"\b(?:education(?:al)? gap|gap in (?:your )?(?:education|studies)|study gap"
     r"|gap years?|year gap)\b"
@@ -258,9 +285,12 @@ type RuleOutcome = ResolvedAnswer | HandToHuman | None
 
 def always_for_human(question: Question) -> str | None:
     """Why the owner must answer this themselves, for every user; None for other questions."""
-    if _BOND_QUESTION.search(normalise(question.text)):
+    text = normalise(question.text)
+    if _BOND_QUESTION.search(text) and not _FINANCIAL_BOND.search(text):
         return "it asks about a service bond or agreement"
-    if any(_DECLARATION.search(normalise(text)) for text in (question.text, *question.options)):
+    if _DECLARATION_QUESTION.search(text) or any(
+        _DECLARATION_OPTION.search(normalise(option)) for option in question.options
+    ):
         return "it asks you to declare, certify, agree or consent"
     return None
 
@@ -527,7 +557,12 @@ def _work_mode(question: Question, text: str, facts: Facts) -> ResolvedAnswer | 
 
 
 def _fresher_current_employment(question: Question, text: str, facts: Facts) -> RuleOutcome:
-    if facts.work_status != "fresher" or not _CURRENT_EMPLOYMENT.search(text) or _asks_yes_no(text):
+    if (
+        facts.work_status != "fresher"
+        or not _CURRENT_EMPLOYMENT.search(text)
+        or _asks_yes_no(text)
+        or _EXPLAIN.search(text)
+    ):
         return None
     if question.kind is not QuestionKind.SINGLE_CHOICE:
         return _rule(FRESHER_NOT_APPLICABLE, ("work_status",))
@@ -588,16 +623,42 @@ def _named_answer(question: Question, value: str | None) -> RuleOutcome:
     return None if option is None else _rule(option, ("education",))
 
 
+def _asked_levels(text: str) -> list[EducationLevel]:
+    return [level for level, pattern in _EDUCATION_LEVELS if pattern.search(text)]
+
+
+def _in_education_context(text: str) -> bool:
+    return bool(_asked_levels(text)) or _ACADEMIC.search(text) is not None
+
+
+def _asks_marks(text: str) -> bool:
+    if _MARKS.search(text):
+        return True
+    if _PERCENT_WORDS.search(text) and not _PAY_CONTEXT.search(text):
+        return True
+    return _LOOSE_MARKS.search(text) is not None and _in_education_context(text)
+
+
+def _education_fields(text: str) -> list[str]:
+    """The education details a question asks for, in a fixed order."""
+    academic = _in_education_context(text)
+    fields = ["marks"] if _asks_marks(text) else []
+    for name, always, in_context in _EDUCATION_FIELDS:
+        if always.search(text) or (academic and in_context and in_context.search(text)):
+            fields.append(name)
+    return fields
+
+
 def _education(question: Question, text: str, facts: Facts) -> RuleOutcome:
     if not facts.education:
         return None
-    fields = [name for name, pattern in _EDUCATION_FIELDS if pattern.search(text)]
+    fields = _education_fields(text)
     if not fields:
         return None
     exact = not _EXACT_EDUCATION_FIELDS.isdisjoint(fields)
     if _asks_yes_no(text):
         return HandToHuman("a yes/no question about your marks or passing year") if exact else None
-    levels = [level for level, pattern in _EDUCATION_LEVELS if pattern.search(text)]
+    levels = _asked_levels(text)
     if len(fields) > 1 or len(levels) != 1:
         return HandToHuman("an education question with an unclear level or field")
     entry = facts.education_entry(levels[0])
@@ -617,7 +678,7 @@ def _education(question: Question, text: str, facts: Facts) -> RuleOutcome:
 def _backlogs(question: Question, text: str, facts: Facts) -> RuleOutcome:
     if facts.active_backlogs is None or not _BACKLOGS.search(text):
         return None
-    if not _ACTIVE_BACKLOGS.search(text):
+    if not _ACTIVE_BACKLOGS.search(text) or _ALL_BACKLOGS.search(text):
         return HandToHuman("it asks about all backlogs, not only active ones")
     if _asks_yes_no(text):
         answer = _yes_no(question, facts.active_backlogs > 0)
@@ -662,7 +723,7 @@ def rule_answer(question: Question, facts: Facts) -> RuleOutcome:
     if question.kind is QuestionKind.MULTI_CHOICE:
         # Every rule gives one value and a tick-box question asks for a set; but marks are
         # never left to Claude once the profile holds education.
-        if facts.education and _MARKS.search(text):
+        if facts.education and _asks_marks(text):
             return HandToHuman("marks asked as a tick-box question")
         return None
     for rule in _RULES:
@@ -710,7 +771,6 @@ def _fact_text(value: object) -> str:
 
 
 def _leaks_never_disclosed(text: str, profile: Profile) -> bool:
-    lowered = text.casefold()
     text_numbers = set(_numbers(text))
     for value in profile.never_disclosed_values():
         if not value:
@@ -720,7 +780,7 @@ def _leaks_never_disclosed(text: str, profile: Profile) -> bool:
             number = float(value)
             if number in text_numbers or number * _LAKH in text_numbers:
                 return True
-        elif value.casefold() in lowered:
+        elif re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text, re.IGNORECASE):
             return True
     return False
 
