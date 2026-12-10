@@ -8,7 +8,9 @@ from typing import Protocol
 
 import keyring
 
-SERVICE_NAME = "apply-sathi"
+from apply_sathi.profiles import profile_command, validate_profile_id
+
+SERVICE_PREFIX = "apply-sathi"
 DEFAULT_TIMEOUT_SECONDS = 10.0
 
 
@@ -17,10 +19,11 @@ class SecretName(StrEnum):
     ANTHROPIC_API_KEY = "anthropic_api_key"
 
 
-SET_COMMANDS: dict[SecretName, str] = {
-    SecretName.TELEGRAM_BOT_TOKEN: "apply-sathi secrets set telegram",
-    SecretName.ANTHROPIC_API_KEY: "apply-sathi secrets set anthropic",
+SECRET_TARGETS: dict[str, SecretName] = {
+    "telegram": SecretName.TELEGRAM_BOT_TOKEN,
+    "anthropic": SecretName.ANTHROPIC_API_KEY,
 }
+_TARGET_OF: dict[SecretName, str] = {name: target for target, name in SECRET_TARGETS.items()}
 
 _EXPECTED_SHAPES: dict[SecretName, tuple[re.Pattern[str], str]] = {
     SecretName.TELEGRAM_BOT_TOKEN: (
@@ -48,6 +51,15 @@ class KeyringBackend(Protocol):
     def set_password(self, service_name: str, username: str, password: str) -> None: ...
 
 
+def service_name(profile_id: str) -> str:
+    """One Keychain service per profile, so one person's bot can never read another's token."""
+    return f"{SERVICE_PREFIX}/{validate_profile_id(profile_id)}"
+
+
+def secret_set_command(name: SecretName, profile_id: str) -> str:
+    return profile_command(profile_id, f"secrets set {_TARGET_OF[name]}")
+
+
 def shape_warning(name: SecretName, value: str) -> str | None:
     pattern, hint = _EXPECTED_SHAPES[name]
     return None if pattern.search(value.strip()) else hint
@@ -56,16 +68,21 @@ def shape_warning(name: SecretName, value: str) -> str | None:
 class SecretStore:
     def __init__(
         self,
+        profile_id: str,
         backend: KeyringBackend | None = None,
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
+        self._service = service_name(profile_id)
+        self.profile_id = profile_id
         self._backend = backend if backend is not None else keyring.get_keyring()
         self._timeout = timeout_seconds
 
     def get(self, name: SecretName) -> str:
-        value = self._call(name, lambda: self._backend.get_password(SERVICE_NAME, name.value))
+        value = self._call(name, lambda: self._backend.get_password(self._service, name.value))
         if not value:
-            raise SecretNotSet(f"{name.value} is not set. Run `{SET_COMMANDS[name]}`.")
+            raise SecretNotSet(
+                f"{name.value} is not set. Run `{secret_set_command(name, self.profile_id)}`."
+            )
         return str(value)
 
     def has(self, name: SecretName) -> bool:
@@ -79,7 +96,7 @@ class SecretStore:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("secret value is empty")
-        self._call(name, lambda: self._backend.set_password(SERVICE_NAME, name.value, cleaned))
+        self._call(name, lambda: self._backend.set_password(self._service, name.value, cleaned))
 
     def _call(self, name: SecretName, action: Callable[[], object]) -> object:
         outcome: dict[str, object] = {}

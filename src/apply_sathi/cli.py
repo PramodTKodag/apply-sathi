@@ -27,10 +27,11 @@ from apply_sathi.config import (
 )
 from apply_sathi.inspection import inspect_portal
 from apply_sathi.keychain import (
-    SET_COMMANDS,
+    SECRET_TARGETS,
     SecretName,
     SecretStore,
     SecretUnavailable,
+    secret_set_command,
     shape_warning,
 )
 from apply_sathi.launch_agent import install, plist_path, render_plist, uninstall
@@ -56,10 +57,6 @@ logger = logging.getLogger(__name__)
 EX_OK, EX_FAILED, EX_CONFIG = 0, 1, 78
 LINK_TIMEOUT_SECONDS = 300
 LOCKED_COMMANDS = frozenset({"run", "dry-run", "login", "inspect", "telegram"})
-SECRET_TARGETS = {
-    "telegram": SecretName.TELEGRAM_BOT_TOKEN,
-    "anthropic": SecretName.ANTHROPIC_API_KEY,
-}
 # Lines `inspect_portal` prints when a selector is missing or a page could not be checked.
 INSPECTION_FAILURE_MARKERS = ("MISSING", " blocked by ", " failed: ")
 MAX_DISPLAY_NAME_CHARS = 64
@@ -156,14 +153,14 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
         print(exc, file=sys.stderr)
         return EX_CONFIG
     if args.command == "secrets":
-        return _secrets_set(SECRET_TARGETS[args.target])
+        return _secrets_set(SECRET_TARGETS[args.target], profile_id)
     try:
         config = load_config(profile_root(repo_root, profile_id))
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return EX_CONFIG
     redactor = setup_logging(config.data_dir / "logs", verbose=args.verbose)
-    secrets = SecretStore()
+    secrets = SecretStore(profile_id)
     handlers: dict[str, Callable[[], int]] = {
         "telegram": lambda: asyncio.run(_telegram_link(config, secrets)),
         "login": lambda: asyncio.run(_login(config, args.portal)),
@@ -193,7 +190,7 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
 # ---- setup ---------------------------------------------------------------------------------
 
 
-def _secrets_set(name: SecretName) -> int:
+def _secrets_set(name: SecretName, profile_id: str) -> int:
     value = getpass.getpass(f"Paste {name.value} (input is hidden): ").strip()
     if not value:
         print("Nothing entered; nothing saved.", file=sys.stderr)
@@ -205,7 +202,7 @@ def _secrets_set(name: SecretName) -> int:
         print("Not saved.")
         return EX_FAILED
     try:
-        SecretStore().set(name, value)
+        SecretStore(profile_id).set(name, value)
     except SecretUnavailable as exc:
         print(f"Keychain error: {exc}", file=sys.stderr)
         return EX_FAILED
@@ -223,7 +220,7 @@ def _display_name(untrusted: str) -> str:
     return visible[:MAX_DISPLAY_NAME_CHARS]
 
 
-def _telegram_failure_message(cause: BaseException | None) -> str:
+def _telegram_failure_message(cause: BaseException | None, profile_id: str) -> str:
     """Only the failure kind is shown: network error text can carry the request URL and token."""
     if isinstance(cause, Conflict):
         return (
@@ -232,7 +229,8 @@ def _telegram_failure_message(cause: BaseException | None) -> str:
         )
     if isinstance(cause, InvalidToken):
         return (
-            f"Telegram rejected the bot token: run `{SET_COMMANDS[SecretName.TELEGRAM_BOT_TOKEN]}`"
+            "Telegram rejected the bot token: run "
+            f"`{secret_set_command(SecretName.TELEGRAM_BOT_TOKEN, profile_id)}`"
         )
     kind = type(cause).__name__ if cause is not None else "unknown error"
     return f"Could not reach Telegram ({kind}). Check the network and try again."
@@ -249,10 +247,10 @@ async def _telegram_link(config: AppConfig, secrets: SecretStore) -> int:
         async with Bot(token) as bot:
             candidate = await wait_for_link(bot, LINK_TIMEOUT_SECONDS)
     except TelegramUnavailable as exc:
-        print(_telegram_failure_message(exc.__cause__), file=sys.stderr)
+        print(_telegram_failure_message(exc.__cause__, secrets.profile_id), file=sys.stderr)
         return EX_FAILED
     except TelegramError as exc:
-        print(_telegram_failure_message(exc), file=sys.stderr)
+        print(_telegram_failure_message(exc, secrets.profile_id), file=sys.stderr)
         return EX_FAILED
     if candidate is None:
         print("No message arrived. Run the command again.", file=sys.stderr)

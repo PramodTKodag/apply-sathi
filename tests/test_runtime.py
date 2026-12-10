@@ -36,7 +36,7 @@ from apply_sathi.runtime import (
 )
 from apply_sathi.store import JobStatus, Setting, Store
 from apply_sathi.telegram_bot import Button, TelegramGateway
-from conftest import ready_search
+from conftest import TEST_PROFILE_ID, ready_search
 from fakes import ScriptedBackend
 from test_claude_factory import with_backend
 from test_daemon import CARD_ID, FakePortal, Harness, approved_job_with_card, harness
@@ -59,7 +59,7 @@ def test_local_today_uses_configured_timezone(app_config: AppConfig) -> None:
 
 def test_startup_problems_list_missing_secrets_and_link(app_config: AppConfig) -> None:
     store = open_store(app_config)
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     problems = "\n".join(startup_problems(app_config, secrets, store, dry_run=False))
     assert "apply-sathi secrets set telegram" in problems
     assert "claude_code" not in problems
@@ -104,7 +104,7 @@ def test_dry_run_skips_the_run_readiness_checks(make_project: Callable[..., Path
     (root / "Resume.pdf").write_bytes(b"%PDF-1.4 placeholder")
     config = load_config(root)
     store = Store.in_memory()
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, "123456:" + "a" * 35)
     link_chat(store)
     assert startup_problems(config, secrets, store, dry_run=True) == []
@@ -114,15 +114,31 @@ def test_dry_run_skips_the_run_readiness_checks(make_project: Callable[..., Path
 def test_locked_keychain_is_told_apart_from_a_missing_secret(app_config: AppConfig) -> None:
     store = Store.in_memory()
     locked = "\n".join(
-        startup_problems(app_config, SecretStore(LockedKeyring()), store, dry_run=False)
+        startup_problems(
+            app_config, SecretStore(TEST_PROFILE_ID, LockedKeyring()), store, dry_run=False
+        )
     )
     assert "locked or not answering for telegram_bot_token" in locked
     assert "Keychain has no" not in locked
     missing = "\n".join(
-        startup_problems(app_config, SecretStore(MemoryKeyring()), store, dry_run=False)
+        startup_problems(
+            app_config, SecretStore(TEST_PROFILE_ID, MemoryKeyring()), store, dry_run=False
+        )
     )
     assert "Keychain has no telegram_bot_token" in missing
     assert "not answering" not in missing
+
+
+def test_startup_problems_hints_name_the_profile(app_config: AppConfig) -> None:
+    store = open_store(app_config)
+    try:
+        problems = startup_problems(
+            app_config, SecretStore("test-user", MemoryKeyring()), store, dry_run=False
+        )
+    finally:
+        store.close()
+    assert any("apply-sathi secrets set telegram --profile test-user" in p for p in problems)
+    assert any("apply-sathi telegram link --profile test-user" in p for p in problems)
 
 
 async def start_service(config: AppConfig, secrets: SecretStore) -> None:
@@ -130,7 +146,7 @@ async def start_service(config: AppConfig, secrets: SecretStore) -> None:
 
 
 async def test_run_service_needs_the_telegram_token(app_config: AppConfig) -> None:
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     link_chat_on_disk(app_config)
     with pytest.raises(StartupProblem) as raised:
         await start_service(app_config, secrets)
@@ -139,7 +155,7 @@ async def test_run_service_needs_the_telegram_token(app_config: AppConfig) -> No
 
 async def test_run_service_needs_the_secret_of_the_chosen_backend(app_config: AppConfig) -> None:
     config = with_backend(app_config, "anthropic_api")
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, "123456:" + "a" * 35)
     link_chat_on_disk(config)
     with pytest.raises(StartupProblem) as raised:
@@ -150,7 +166,7 @@ async def test_run_service_needs_the_secret_of_the_chosen_backend(app_config: Ap
 def test_claude_code_backend_asks_for_no_claude_secret(app_config: AppConfig) -> None:
     store = Store.in_memory()
     link_chat(store)
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, "123456:" + "a" * 35)
     assert startup_problems(app_config, secrets, store, dry_run=False) == []
 
@@ -158,19 +174,20 @@ def test_claude_code_backend_asks_for_no_claude_secret(app_config: AppConfig) ->
 def test_anthropic_api_backend_still_requires_its_key(app_config: AppConfig) -> None:
     store = Store.in_memory()
     link_chat(store)
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, "123456:" + "a" * 35)
     problems = startup_problems(
         with_backend(app_config, "anthropic_api"), secrets, store, dry_run=False
     )
     assert problems == [
-        "Keychain has no anthropic_api_key: run `apply-sathi secrets set anthropic`"
+        "Keychain has no anthropic_api_key: run "
+        "`apply-sathi secrets set anthropic --profile test-user`"
     ]
 
 
 async def test_run_service_needs_a_linked_chat_and_leaks_no_secret(app_config: AppConfig) -> None:
     telegram_token = "123456:" + "Z" * 35
-    secrets = SecretStore(MemoryKeyring())
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     secrets.set(SecretName.TELEGRAM_BOT_TOKEN, telegram_token)
     with pytest.raises(StartupProblem) as raised:
         await start_service(app_config, secrets)
@@ -271,7 +288,7 @@ def as_application(fake: FakeApplication) -> Application:
 
 async def test_telegram_session_starts_and_stops_in_order() -> None:
     fake = FakeApplication()
-    async with _telegram_session(as_application(fake), dry_run=False):
+    async with _telegram_session(as_application(fake), dry_run=False, profile_id=TEST_PROFILE_ID):
         assert fake.running
         assert fake.updater.running
     assert fake.calls == [
@@ -286,7 +303,7 @@ async def test_telegram_session_starts_and_stops_in_order() -> None:
 
 async def test_dry_run_telegram_session_does_not_poll() -> None:
     fake = FakeApplication()
-    async with _telegram_session(as_application(fake), dry_run=True):
+    async with _telegram_session(as_application(fake), dry_run=True, profile_id=TEST_PROFILE_ID):
         pass
     assert fake.calls == ["initialize", "shutdown"]
 
@@ -294,7 +311,9 @@ async def test_dry_run_telegram_session_does_not_poll() -> None:
 async def test_failed_polling_start_does_not_hide_the_real_error() -> None:
     fake = FakeApplication(polling_error=RuntimeError("polling boom"))
     with pytest.raises(RuntimeError, match="polling boom"):
-        async with _telegram_session(as_application(fake), dry_run=False):
+        async with _telegram_session(
+            as_application(fake), dry_run=False, profile_id=TEST_PROFILE_ID
+        ):
             pytest.fail("the session body must not run")
     assert fake.calls == ["initialize", "start", "updater.start_polling", "stop", "shutdown"]
 
@@ -305,7 +324,9 @@ async def test_one_failed_stop_does_not_skip_the_rest_or_mask_the_error(
     fake = FakeApplication()
     fake.updater.fail_stop = True
     with pytest.raises(ValueError, match="daemon crashed"):
-        async with _telegram_session(as_application(fake), dry_run=False):
+        async with _telegram_session(
+            as_application(fake), dry_run=False, profile_id=TEST_PROFILE_ID
+        ):
             raise ValueError("daemon crashed")
     assert fake.calls[-3:] == ["updater.stop", "stop", "shutdown"]
     assert "could not stop the Telegram updater" in caplog.text
@@ -314,10 +335,12 @@ async def test_one_failed_stop_does_not_skip_the_rest_or_mask_the_error(
 async def test_rejected_bot_token_is_a_startup_problem() -> None:
     fake = FakeApplication(init_error=InvalidToken("Not Found"))
     with pytest.raises(StartupProblem) as raised:
-        async with _telegram_session(as_application(fake), dry_run=False):
+        async with _telegram_session(
+            as_application(fake), dry_run=False, profile_id=TEST_PROFILE_ID
+        ):
             pytest.fail("the session body must not run")
     assert "Telegram rejected the bot token" in str(raised.value)
-    assert "apply-sathi secrets set telegram" in str(raised.value)
+    assert "apply-sathi secrets set telegram --profile test-user" in str(raised.value)
     assert fake.calls[-1] == "shutdown"
 
 
@@ -325,7 +348,9 @@ async def test_unreachable_telegram_is_a_startup_problem_without_the_url() -> No
     url = "https://api.telegram.org/bot123456:SECRETPART/getMe"
     fake = FakeApplication(init_error=NetworkError(f"connect failed for {url}"))
     with pytest.raises(StartupProblem) as raised:
-        async with _telegram_session(as_application(fake), dry_run=False):
+        async with _telegram_session(
+            as_application(fake), dry_run=False, profile_id=TEST_PROFILE_ID
+        ):
             pytest.fail("the session body must not run")
     assert "NetworkError" in str(raised.value)
     assert "SECRETPART" not in str(raised.value)

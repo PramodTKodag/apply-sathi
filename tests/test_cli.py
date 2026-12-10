@@ -23,6 +23,7 @@ from apply_sathi.run_lock import hold_run_lock
 from apply_sathi.runtime import StartupProblem, open_store
 from apply_sathi.store import Setting
 from apply_sathi.telegram_bot import LinkCandidate, TelegramUnavailable
+from conftest import TEST_PROFILE_ID
 from test_keychain import MemoryKeyring
 
 TELEGRAM_TOKEN = "123456:" + "a" * 35
@@ -44,8 +45,8 @@ def isolated_process_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> I
 
 @pytest.fixture
 def keychain(monkeypatch: pytest.MonkeyPatch) -> SecretStore:
-    secrets = SecretStore(MemoryKeyring())
-    monkeypatch.setattr(cli, "SecretStore", lambda: secrets)
+    secrets = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
+    monkeypatch.setattr(cli, "SecretStore", lambda profile_id: secrets)
     return secrets
 
 
@@ -73,6 +74,24 @@ def test_secrets_set_saves_without_printing(
     assert keychain.get(SecretName.TELEGRAM_BOT_TOKEN) == TELEGRAM_TOKEN
     captured = capsys.readouterr()
     assert TELEGRAM_TOKEN not in captured.out + captured.err
+
+
+def test_secrets_set_saves_into_the_chosen_profile(
+    make_project: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    make_project()
+    beta = tmp_path / "profiles" / "beta"
+    beta.mkdir()
+    backend = MemoryKeyring()
+    monkeypatch.setattr(cli, "SecretStore", lambda profile_id: SecretStore(profile_id, backend))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: TELEGRAM_TOKEN)
+
+    assert run_cli(tmp_path, "secrets", "set", "telegram", "--profile", "beta") == 0
+
+    assert backend.items[("apply-sathi/beta", "telegram_bot_token")] == TELEGRAM_TOKEN
+    assert ("apply-sathi/test-user", "telegram_bot_token") not in backend.items
 
 
 def test_secrets_set_asks_before_saving_an_odd_value(
@@ -129,8 +148,8 @@ def test_run_exits_78_and_lists_setup_steps(
 ) -> None:
     assert run_cli(repo_root, "run") == 78
     err = capsys.readouterr().err
-    assert "apply-sathi secrets set telegram" in err
-    assert "apply-sathi telegram link" in err
+    assert "apply-sathi secrets set telegram --profile test-user" in err
+    assert "apply-sathi telegram link --profile test-user" in err
 
 
 def test_install_service_refuses_while_setup_incomplete(

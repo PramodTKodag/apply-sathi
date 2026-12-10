@@ -10,6 +10,7 @@ from apply_sathi.claude.factory import CallCappedBackend, Ping, build_backend, v
 from apply_sathi.config import AppConfig
 from apply_sathi.keychain import SecretName, SecretStore, SecretUnavailable
 from apply_sathi.store import Store
+from conftest import TEST_PROFILE_ID
 from fakes import ScriptedBackend
 from test_keychain import MemoryKeyring
 
@@ -17,7 +18,7 @@ DAY = date(2026, 12, 8)
 
 
 def secrets_with(**values: str) -> SecretStore:
-    store = SecretStore(MemoryKeyring())
+    store = SecretStore(TEST_PROFILE_ID, MemoryKeyring())
     for name, value in values.items():
         store.set(SecretName(name), value)
     return store
