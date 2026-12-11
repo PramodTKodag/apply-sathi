@@ -489,6 +489,28 @@ async def test_an_employer_question_with_a_dropdown_is_unsupported(page: Page) -
         await internshala.read_question(page)
 
 
+async def test_an_employer_question_with_a_file_input_is_unsupported_and_left_alone(
+    page: Page,
+) -> None:
+    file_choosers: list[FileChooser] = []
+
+    def on_file_chooser(chooser: FileChooser) -> None:
+        file_choosers.append(chooser)
+
+    page.on("filechooser", on_file_chooser)
+    internshala = await open_form(page, "form_file_question.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await page.evaluate("window.clicked = []")
+
+    with pytest.raises(UnsupportedQuestion, match="cannot fill in"):
+        await internshala.read_question(page)
+    assert await page.evaluate("window.clicked") == []
+    assert await page.locator("#question_1").input_value() == ""
+    assert await page.evaluate("document.querySelector('#question_1_file').files.length") == 0
+    assert file_choosers == []
+
+
 async def test_owner_typing_in_the_form_is_a_takeover_with_nothing_entered(page: Page) -> None:
     internshala = await open_form(page, "form_questions.html")
     await internshala.read_question(page)
