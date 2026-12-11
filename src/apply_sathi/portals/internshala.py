@@ -157,8 +157,8 @@ APPLY_FORM_SELECTORS = {
     "apply form": FORM,
     "cover letter editor (only some forms)": f"{FORM} {COVER_LETTER_HOLDER} {COVER_LETTER_EDITOR}",
     "cover letter label (only some forms)": f"{FORM} {COVER_LETTER_LABEL}",
-    "availability options (only job forms)": f"{FORM} {AVAILABILITY_OPTION}",
-    "availability question (only job forms)": f"{FORM} {AVAILABILITY_LABEL}",
+    "availability options (only some forms)": f"{FORM} {AVAILABILITY_OPTION}",
+    "availability question (only some forms)": f"{FORM} {AVAILABILITY_LABEL}",
     "employer question (only some forms)": f"{FORM} {EMPLOYER_QUESTION}",
     "employer question text (only some forms)": f"{FORM} {QUESTION_LABEL}",
     "submit button": SUBMIT_BUTTON,
@@ -514,11 +514,10 @@ class InternshalaPortal:
         """Open the job's application form the way Internshala does: Apply now on the job page,
         then Proceed to application on the student's resume page, which lands on the form page."""
         await self._guard(page)
-        links = [
-            link
-            for link in await self._apply_now_links(page)
-            if await link.is_visible() and not await _is_pro_locked(link)
-        ]
+        links = await self._apply_now_links(page)
+        if any([await _is_pro_locked(link) for link in links]):
+            raise PageLayoutChanged("the job is PRO-locked")
+        links = [link for link in links if await link.is_visible()]
         if not links:
             raise PageLayoutChanged("Apply now link not found")
         self._handled = set()
@@ -534,6 +533,10 @@ class InternshalaPortal:
         await self._guard(page)
         if await _resume_page_ready(page):
             await self._pause(1.5, 3.0)
+            # The page may have changed during the pause; only the resume page gets the click.
+            await self._guard(page)
+            if not await _resume_page_ready(page):
+                raise PageLayoutChanged("the resume page changed before Proceed to application")
             await (
                 page.locator(PROCEED_BUTTON)
                 .filter(visible=True)

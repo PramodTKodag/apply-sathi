@@ -413,6 +413,24 @@ async def open_form(page: Page, form: str, job_path: str = INTERNSHIP) -> Intern
     return internshala
 
 
+async def record_events_outside_job_pages(page: Page) -> list[str]:
+    """Every click, input and key press on any page but a job page, whatever its host."""
+    events: list[str] = []
+
+    def record(kind: str) -> None:
+        events.append(kind)
+
+    await page.expose_function("recordEvent", record)
+    await page.add_init_script(
+        """for (const type of ["click", "input", "keydown"]) {
+            document.addEventListener(type, () => {
+                if (!location.pathname.startsWith("/internship/detail/")) window.recordEvent(type);
+            }, true);
+        }"""
+    )
+    return events
+
+
 async def test_apply_goes_from_the_job_page_through_the_resume_page_to_the_form(
     page: Page,
 ) -> None:
@@ -511,9 +529,22 @@ async def test_a_pro_locked_job_is_never_applied_to(page: Page) -> None:
     internshala = portal()
     await internshala.get_job(page, card())
 
-    with pytest.raises(PageLayoutChanged, match="Apply now link not found"):
+    with pytest.raises(PageLayoutChanged, match="PRO-locked"):
         await internshala.start_apply(page)
     assert site.requests == [("GET", INTERNSHIP)]
+
+
+async def test_a_job_with_any_pro_locked_apply_link_is_never_applied_to(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html")
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await page.evaluate(
+        "document.querySelector('.apply_now_button button').classList.add('pro_locked_container')"
+    )
+
+    with pytest.raises(PageLayoutChanged, match="PRO-locked"):
+        await internshala.start_apply(page)
+    assert ("GET", interstitial_path(INTERNSHIP)) not in site.requests
 
 
 async def test_a_resume_page_without_proceed_is_a_layout_change(page: Page) -> None:
@@ -560,6 +591,68 @@ async def test_an_apply_step_that_leaves_internshala_is_stopped(page: Page) -> N
     with pytest.raises(OffSiteNavigation):
         await internshala.start_apply(page)
     assert page.url == "about:blank"
+
+
+async def test_a_form_page_on_another_host_is_left_without_a_click_or_a_key(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html", via_resume_page=False)
+    site.redirects[interstitial_path(INTERNSHIP)] = (
+        f"https://jobs.example.org{form_page_path(INTERNSHIP)}"
+    )
+    events = await record_events_outside_job_pages(page)
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(OffSiteNavigation):
+        await internshala.start_apply(page)
+
+    assert page.url == "about:blank"
+    assert events == []
+    assert not any(path.startswith("/application/submit/") for _, path in site.requests)
+
+
+async def test_a_resume_page_on_another_host_never_gets_its_proceed_clicked(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html")
+    site.redirects[interstitial_path(INTERNSHIP)] = f"https://jobs.example.org{RESUME_PATH}"
+    events = await record_events_outside_job_pages(page)
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(OffSiteNavigation):
+        await internshala.start_apply(page)
+
+    assert page.url == "about:blank"
+    assert events == []
+    assert ("POST", EDUCATION_CHECK_PATH) not in site.requests
+
+
+@pytest.mark.parametrize(
+    ("left_for", "problem"),
+    [
+        (f"https://jobs.example.org{RESUME_PATH}", OffSiteNavigation),
+        (f"{BASE}/student/dashboard", PageLayoutChanged),
+    ],
+)
+async def test_proceed_is_not_clicked_when_the_page_changed_during_the_pause(
+    page: Page, left_for: str, problem: type[Exception]
+) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html")
+    site.routes["/student/dashboard"] = "student_resume.html"
+    events = await record_events_outside_job_pages(page)
+
+    async def leave_while_pausing_on_the_resume_page(_seconds: float) -> None:
+        if urlparse(page.url).path == RESUME_PATH and page.url.startswith(BASE):
+            await page.goto(left_for)
+
+    internshala = InternshalaPortal(
+        sleep=leave_while_pausing_on_the_resume_page, wait_timeout_ms=1_000
+    )
+    await internshala.get_job(page, card())
+
+    with pytest.raises(problem):
+        await internshala.start_apply(page)
+
+    assert events == []
+    assert ("POST", EDUCATION_CHECK_PATH) not in site.requests
 
 
 async def test_the_cover_letter_is_a_tailored_text_question(page: Page) -> None:
@@ -896,3 +989,42 @@ async def test_the_resume_upload_is_never_touched(page: Page, form: str, job_pat
     assert file_choosers == []
     with pytest.raises(UnsupportedQuestion):
         await internshala.upload_file(page, COVER_LETTER, Path("resume.pdf"))
+
+
+# ---- a Submit that navigates away ---------------------------------------------------------------
+
+
+async def open_form_whose_submit_navigates(page: Page, form: str) -> tuple[Site, InternshalaPortal]:
+    """The form page as Internshala most likely sends it: Submit leaves for another page."""
+    await page.add_init_script("window.submitNavigates = true")
+    site = await serve_apply_flow(page, form)
+    site.routes["/student/dashboard"] = "student_dashboard.html"
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await internshala.start_apply(page)
+    return site, internshala
+
+
+async def test_a_submit_that_navigates_away_is_sent_once_and_the_form_is_gone(page: Page) -> None:
+    site, internshala = await open_form_whose_submit_navigates(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+
+    await internshala.submit_application(page)
+
+    assert site.requests.count(("POST", SUBMIT_PATH)) == 1
+    assert urlparse(page.url).path == "/student/dashboard"
+    assert await page.locator("#application-form").count() == 0
+
+
+async def test_the_owner_submitting_with_a_page_that_navigates_away_is_confirmed(
+    page: Page,
+) -> None:
+    site, internshala = await open_form_whose_submit_navigates(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+    await page.locator(".ql-editor").fill("The owner's own letter for this job.")
+    await page.locator("#submit").click()
+    await page.wait_for_url(f"{BASE}/student/dashboard")
+    site.routes[INTERNSHIP] = "internship_already_applied.html"
+
+    assert await internshala.wait_for_takeover_result(page, timeout_seconds=5)

@@ -23,6 +23,10 @@ document.addEventListener("submit", async (event) => {
   const result = await response.json();
   if (result.success) {
     started = false;
+    if (window.submitNavigates) {
+      location.href = result.successPage;
+      return;
+    }
     form.style.display = "none";
     document.body.insertAdjacentHTML(
       "beforeend",

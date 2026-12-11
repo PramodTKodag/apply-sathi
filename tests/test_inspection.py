@@ -157,7 +157,7 @@ async def test_inspect_opens_the_apply_form_counts_it_and_leaves_without_submitt
     assert "MISSING pro-locked apply button (only locked jobs) (0)" in report
     assert "Apply form\n  ok      apply form (1)" in report
     assert "ok      cover letter editor (only some forms) (1)" in report
-    assert "MISSING availability options (only job forms) (0)" in report
+    assert "MISSING availability options (only some forms) (0)" in report
     assert "ok      employer question (only some forms) (3)" in report
     assert "ok      submit button (1)" in report
     assert ("POST", INTERNSHALA_SUBMIT) not in site.requests
