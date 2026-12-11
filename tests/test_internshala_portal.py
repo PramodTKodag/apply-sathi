@@ -364,6 +364,30 @@ async def test_the_cover_letter_is_a_tailored_text_question(page: Page) -> None:
     assert await internshala.read_question(page) == COVER_LETTER
 
 
+async def test_the_cover_letter_is_read_back_from_the_textarea_the_form_sends(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+
+    sent = await page.locator('textarea[name="cover_letter"]').input_value()
+    assert sent.split() == LETTER.split()
+
+
+async def test_a_cover_letter_the_form_would_not_send_is_a_layout_change(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await page.evaluate(
+        """() => document.querySelector(".ql-editor").addEventListener(
+            "input", (event) => event.stopPropagation()
+        )"""
+    )
+    await internshala.read_question(page)
+
+    with pytest.raises(PageLayoutChanged, match="does not show the answer"):
+        await internshala.answer_question(page, COVER_LETTER, LETTER)
+    assert await page.locator('textarea[name="cover_letter"]').input_value() == ""
+
+
 async def test_questions_come_in_page_order_until_none_is_left(page: Page) -> None:
     internshala = await open_form(page, "form_questions.html")
     expected = [

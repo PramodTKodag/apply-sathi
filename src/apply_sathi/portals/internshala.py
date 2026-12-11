@@ -120,6 +120,8 @@ EMPLOYER_QUESTION = ".form-group.additional_question"
 # The parts of the form that ask something, in page order.
 FIELD = f"{COVER_LETTER_HOLDER}, {AVAILABILITY}, {EMPLOYER_QUESTION}"
 COVER_LETTER_EDITOR = ".ql-editor"
+# The hidden textarea the form sends; the editor's script copies the letter into it.
+COVER_LETTER_TEXTAREA = 'textarea[name="cover_letter"]'
 COVER_LETTER_MAX_CHARS = 2048
 # Unverified: the cover letter's question text.
 COVER_LETTER_LABEL = 'label[for="cover_letter"]'
@@ -603,7 +605,7 @@ class InternshalaPortal:
         if not entered:
             await self._guard(page)
             raise PageLayoutChanged("the form no longer matches the expected layout")
-        if not await self._shows_answer(field, question, frozenset(picks), answer):
+        if not await self._shows_answer(page, field, question, frozenset(picks), answer):
             await self._guard(page)
             raise PageLayoutChanged("the form does not show the answer that was entered")
         if is_choice and await field.locator(FURTHER_INPUT).count():
@@ -649,13 +651,17 @@ class InternshalaPortal:
         await box.fill(answer, timeout=self._timeout_ms)
 
     async def _shows_answer(
-        self, field: Locator, question: Question, picks: frozenset[str], answer: str
+        self, page: Page, field: Locator, question: Question, picks: frozenset[str], answer: str
     ) -> bool:
-        """Read the field back: True when it holds exactly the answer entered."""
+        """Read the field back: True when it holds exactly the answer entered. A cover letter
+        must also be in the hidden textarea, when the form has one: that is what it sends."""
         if question.kind is QuestionKind.TEXT:
             editor = field.locator(COVER_LETTER_EDITOR)
             if await editor.count():
-                return _same_text(await editor.first.inner_text(), answer)
+                if not _same_text(await editor.first.inner_text(), answer):
+                    return False
+                sent = page.locator(FORM).first.locator(COVER_LETTER_TEXTAREA)
+                return await sent.count() == 0 or _same_text(await sent.first.input_value(), answer)
             return await field.locator(TEXT_ANSWER).first.input_value() == answer
         inputs = await _choice_inputs(field, question)
         checked = [await inputs.nth(i).is_checked() for i in range(len(question.options))]
