@@ -117,6 +117,31 @@ def test_card_header_follows_the_job_status(status: JobStatus, reason: str, head
     assert card_text(job).splitlines()[0] == f"<b>{header}</b>"
 
 
+@pytest.mark.parametrize(
+    ("reason", "header"),
+    [
+        (
+            "PageLayoutChanged: <panel>",
+            "❌ Failed — the Internshala page looked different than expected",
+        ),
+        (
+            "TimeoutError: Timeout 30000ms exceeded.",
+            "❌ Failed — Internshala took too long to respond",
+        ),
+    ],
+)
+def test_a_failed_card_names_the_jobs_portal(reason: str, header: str) -> None:
+    job = job_record(
+        portal="internshala", status=JobStatus.FAILED, status_reason=reason, final_score=82
+    )
+    assert card_text(job).splitlines()[0] == f"<b>{header}</b>"
+
+
+def test_the_open_button_names_the_jobs_portal() -> None:
+    job = job_record(portal="internshala", status=JobStatus.APPLIED)
+    assert job_card_buttons(job, dry_run=False) == [[Button("Open on Internshala", url=job.url)]]
+
+
 def test_failed_card_never_shows_the_raw_exception_class_or_message() -> None:
     raw = "PageLayoutChanged: selector #apply-btn not found"
     job = job_record(status=JobStatus.FAILED, status_reason=raw, final_score=82)

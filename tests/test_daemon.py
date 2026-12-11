@@ -275,6 +275,13 @@ def with_portal_cap(config: AppConfig, cap: int) -> AppConfig:
     return config.model_copy(update={"search": search})
 
 
+def as_internshala(config: AppConfig) -> AppConfig:
+    """The config with its Naukri settings under the name internshala instead."""
+    portals = {"internshala": config.search.portals["naukri"]}
+    search = config.search.model_copy(update={"portals": portals})
+    return config.model_copy(update={"search": search})
+
+
 def harness(
     config: AppConfig,
     portal: FakePortal,
@@ -312,7 +319,7 @@ def harness(
         scorer=Scorer.from_config(claude, config, resume_text),
         resolver=resolver,
         gateway=gateway,
-        portals={"naukri": portal},
+        portals={portal.name: portal},
         page=cast(Page, object()),
         save_screenshot=save_screenshot,
         clock=clock,
@@ -330,8 +337,8 @@ def alerts(h: Harness) -> list[SentMessage]:
     return [message for message in h.sender.sent if not message.text.startswith("📊")]
 
 
-def approved_job(store: Store, job_id: str = "101") -> int:
-    record_id = store.add_job(new_job(portal_job_id=job_id, url=f"{BASE}-{job_id}"))
+def approved_job(store: Store, job_id: str = "101", portal: str = "naukri") -> int:
+    record_id = store.add_job(new_job(portal=portal, portal_job_id=job_id, url=f"{BASE}-{job_id}"))
     store.record_score(
         record_id, final_score=85, track="none", fits=[], mismatches=[], not_stated=[], verdict=""
     )
@@ -1811,3 +1818,74 @@ async def test_a_failed_job_requeued_by_the_owner_is_applied_like_any_approved_j
 
     assert await h.daemon.apply_next()
     assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+# ---- portal names in messages ----------------------------------------------------------------
+
+
+async def test_an_off_site_internshala_job_names_internshala(app_config: AppConfig) -> None:
+    portal = FakePortal(
+        name="internshala",
+        cards=[card("1")],
+        get_job_error=OffSiteNavigation("left Internshala for host example.org"),
+    )
+    h = harness(as_internshala(app_config), portal)
+
+    await h.daemon.search_and_score()
+
+    assert h.store.get_job(1).status_reason == "redirects off Internshala"
+
+
+async def test_leaving_internshala_while_applying_names_internshala(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(
+        name="internshala",
+        details={"101": detail(card("101"))},
+        start_error=OffSiteNavigation("left Internshala for host example.org"),
+    )
+    h = harness(as_internshala(app_config), portal)
+    job_id = approved_job(h.store, portal="internshala")
+
+    await h.daemon.apply_next()
+
+    assert h.store.get_job(job_id).status_reason == "the apply page took me off Internshala"
+
+
+async def test_a_changed_internshala_question_names_internshala(app_config: AppConfig) -> None:
+    portal = FakePortal(
+        name="internshala",
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        changed_before_acting={NOTICE.text},
+    )
+    h = harness(as_internshala(app_config), portal)
+    job_id = approved_job(h.store, portal="internshala")
+
+    await h.daemon.apply_next()
+
+    assert h.store.get_job(job_id).status_reason == (
+        "Internshala's question changed while I was waiting"
+    )
+
+
+async def test_three_internshala_failures_point_to_inspecting_internshala(
+    app_config: AppConfig,
+) -> None:
+    ids = ("101", "102", "103")
+    portal = FakePortal(
+        name="internshala",
+        details={c: detail(card(c)) for c in ids},
+        start=ApplyStartOutcome.SUBMITTED,
+        confirm=False,
+    )
+    h = harness(as_internshala(app_config), portal)
+    for job_id in ids:
+        approved_job(h.store, job_id, portal="internshala")
+    for _ in ids:
+        assert await h.daemon.apply_next()
+        h.clock.advance(minutes=5)
+
+    pause_notice = sent_texts(h)[-1]
+    assert "The Internshala page may have changed" in pause_notice
+    assert "<code>uv run apply-sathi inspect internshala</code>" in pause_notice
