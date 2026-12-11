@@ -8,6 +8,13 @@
 <form class="application-form " id="application-form" action="/application/submit/__SLUG__" method="post" novalidate="novalidate">
  <div id="assessment_questions_container"><div id="assessment_questions">
   <input type="hidden" name="internshipId" value="__SLUG__">
+  <h4 class="question-heading">Cover letter</h4>
+  <div class="form-group">
+   <div class="assessment_question"><label> Why should you be hired for this role? </label></div>
+   <div class="copy_cover_letter_container"></div>
+   <textarea style="display: none;" id="cover_letter" name="cover_letter" class="cover_letter textarea form-control" placeholder="Mention in detail what relevant skill or past experience you have for this internship."></textarea>
+   <div id="cover_letter_holder" class="textarea form-control ql-container"><div class="ql-editor ql-blank" contenteditable="true"><p><br></p></div></div>
+  </div>
   <div id="confirm_availability_container">
    <div class="question-heading">Confirm your availability</div>
    <div id="options" class="form-group">

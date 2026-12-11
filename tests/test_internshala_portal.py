@@ -465,9 +465,12 @@ async def test_the_resume_page_gets_one_click_on_proceed_and_nothing_typed(page:
     assert events == ["click:btn btn-large education_incomplete proceed-btn"]
 
 
-async def test_the_live_form_reads_its_availability_and_employer_questions(page: Page) -> None:
+async def test_the_live_form_reads_its_cover_letter_availability_and_employer_questions(
+    page: Page,
+) -> None:
     internshala = await open_form(page, "form_live.html")
     expected = [
+        COVER_LETTER,
         Question(
             "Confirm your availability",
             QuestionKind.SINGLE_CHOICE,
@@ -483,7 +486,7 @@ async def test_the_live_form_reads_its_availability_and_employer_questions(page:
         ),
         Question("Are you proficient in either Python or SQL?", QuestionKind.TEXT),
     ]
-    answers = [expected[0].options[0], "Yes", "Yes, both"]
+    answers = [LETTER, expected[1].options[0], "Yes", "Yes, both"]
 
     for question, answer in zip(expected, answers, strict=True):
         assert await internshala.read_question(page) == question
@@ -492,6 +495,8 @@ async def test_the_live_form_reads_its_availability_and_employer_questions(page:
     assert await internshala.read_question(page) is None
     assert await page.locator("#Yes_7547492").is_checked()
     assert await page.locator("#custom_question_text_7547494").input_value() == "Yes, both"
+    sent = await page.locator('textarea[name="cover_letter"]').input_value()
+    assert sent.split() == LETTER.split()
 
 
 async def test_an_interstitial_that_goes_straight_to_the_form_page_also_works(page: Page) -> None:
