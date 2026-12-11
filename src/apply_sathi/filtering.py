@@ -34,6 +34,8 @@ _RUPEE_SALARY = re.compile(
     rf"(?:(?P<month>{_PER_MONTH})|{_PER_YEAR})",
     re.I,
 )
+# Internshala shows "Unpaid" where a stipend would be: pay of zero, so a stipend floor skips it.
+_UNPAID = re.compile(r"\bunpaid\b", re.I)
 _RUPEES_PER_LAKH = 100_000
 _MONTHS_PER_YEAR = 12
 _SENIOR_TITLE = re.compile(
@@ -115,6 +117,8 @@ def _rupees_to_lpa(digits: str, *, per_month: bool) -> float:
 
 def parse_salary_lpa(text: str) -> tuple[float, float] | None:
     """The salary range in LPA, from lakh/crore text or rupees per month or per year."""
+    if _UNPAID.search(text):
+        return 0.0, 0.0
     if match := _SALARY_RANGE.search(text):
         # "1 Cr - 1.5 Cr": a unit written only on the high end applies to the low end too.
         low_unit = match.group("low_unit") or match.group("high_unit")
