@@ -7,10 +7,11 @@
 <body>
 <form class="application-form " id="application-form" action="/application/submit/__SLUG__" method="post" novalidate="novalidate">
   <input type="hidden" name="internshipId" value="__SLUG__">
-  <div id="cover_letter_holder" class="form-group">
-    <label for="cover_letter">Why should you be hired for this role?</label>
-    <div class="ql-container"><div class="ql-editor" contenteditable="true"><p><br></p></div></div>
-    <textarea id="cover_letter" name="cover_letter" minlength="10" maxlength="2048" style="display: none"></textarea>
+  <h4 class="question-heading">Cover letter</h4>
+  <div class="form-group">
+    <div class="assessment_question"><label> Why should you be hired for this role? </label></div>
+    <textarea id="cover_letter" name="cover_letter" class="cover_letter textarea form-control" style="display: none"></textarea>
+    <div id="cover_letter_holder" class="textarea form-control ql-container"><div class="ql-editor" contenteditable="true"><p><br></p></div></div>
   </div>
   <div class="form-group custom_resume_container">
     <label for="custom_resume">Upload a different resume for this application (optional)</label>

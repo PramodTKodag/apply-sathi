@@ -130,11 +130,11 @@ COVER_LETTER_EDITOR = ".ql-editor"
 # The hidden textarea the form sends; the editor's script copies the letter into it.
 COVER_LETTER_TEXTAREA = 'textarea[name="cover_letter"]'
 COVER_LETTER_MAX_CHARS = 2048
-# Unverified: the cover letter's question text.
-COVER_LETTER_LABEL = 'label[for="cover_letter"]'
+# The cover letter's question text sits beside the editor, in the same form group.
+COVER_LETTER_LABEL = f".form-group:has({COVER_LETTER_HOLDER}) > .assessment_question label"
 AVAILABILITY_OPTION = 'input[name="confirm_availability"]'
 AVAILABILITY_LABEL = f"{AVAILABILITY} .question-heading"
-# Unverified: an employer question's text.
+# An employer question's text.
 QUESTION_LABEL = ".assessment_question label"
 RADIO_INPUT = 'input[type="radio"]'
 CHECKBOX_INPUT = 'input[type="checkbox"]'
