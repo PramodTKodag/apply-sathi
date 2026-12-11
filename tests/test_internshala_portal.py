@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from playwright.async_api import Page, Route, async_playwright
+from playwright.async_api import FileChooser, Page, Route, async_playwright
 
 from apply_sathi.portals.base import (
     ApplyStartOutcome,
@@ -29,6 +29,7 @@ INTERNSHIP = "/internship/detail/data-analytics-internship-in-mumbai-at-example-
 JOB = "/job/detail/fresher-data-analyst-job-in-mumbai-at-example-labs1800000101"
 FORM_PATH = "/fixture-form"
 SUBMIT_PATH = "/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001"
+JOB_SUBMIT_PATH = "/application/submit/fresher-data-analyst-job-in-mumbai-at-example-labs1800000101"
 COVER_LETTER = Question(
     "Why should you be hired for this role?", QuestionKind.TEXT, max_length=2048, tailored=True
 )
@@ -350,6 +351,7 @@ async def open_form(page: Page, form: str, job_path: str = INTERNSHIP) -> Intern
             job_path: "internship_easy.html",
             FORM_PATH: form,
             SUBMIT_PATH: "submit_response.json",
+            JOB_SUBMIT_PATH: "submit_response.json",
         },
     )
     internshala = portal()
@@ -664,12 +666,28 @@ async def test_a_takeover_with_the_form_still_open_times_out(page: Page) -> None
     assert not await internshala.wait_for_takeover_result(page, timeout_seconds=0)
 
 
-async def test_the_resume_upload_is_never_touched(page: Page) -> None:
-    internshala = await open_form(page, "form_cover_letter.html")
-    await internshala.read_question(page)
-    await internshala.answer_question(page, COVER_LETTER, LETTER)
+@pytest.mark.parametrize(
+    ("form", "job_path"),
+    [
+        ("form_cover_letter.html", INTERNSHIP),
+        ("form_availability_cover_letter.html", JOB),
+    ],
+)
+async def test_the_resume_upload_is_never_touched(page: Page, form: str, job_path: str) -> None:
+    file_choosers: list[FileChooser] = []
+
+    def on_file_chooser(chooser: FileChooser) -> None:
+        file_choosers.append(chooser)
+
+    page.on("filechooser", on_file_chooser)
+    internshala = await open_form(page, form, job_path)
+    while (question := await internshala.read_question(page)) is not None:
+        answer = LETTER if question.tailored else question.options[0]
+        await internshala.answer_question(page, question, answer)
     await internshala.submit_application(page)
 
     assert "custom_resume" not in await page.evaluate("window.clicked")
+    assert await page.evaluate("document.querySelector('#custom_resume').files.length") == 0
+    assert file_choosers == []
     with pytest.raises(UnsupportedQuestion):
         await internshala.upload_file(page, COVER_LETTER, Path("resume.pdf"))
