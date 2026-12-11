@@ -22,8 +22,7 @@
   // The applied state is drawn by script a moment after the page loads.
   setTimeout(() => {
     const button = document.createElement("button");
-    button.id = "easy_apply_button";
-    button.className = "btn btn-large easy_apply";
+    button.className = "btn btn-primary detail_page_bottom apply_now_btn";
     button.disabled = true;
     button.textContent = "Already applied";
     document.querySelector(".buttons_container").appendChild(button);

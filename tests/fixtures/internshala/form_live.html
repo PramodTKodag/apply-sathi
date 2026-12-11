@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Application | Internshala</title>
+</head>
+<body>
+<form class="application-form " id="application-form" action="/application/submit/__SLUG__" method="post" novalidate="novalidate">
+ <div id="assessment_questions_container"><div id="assessment_questions">
+  <input type="hidden" name="internshipId" value="__SLUG__">
+  <div id="confirm_availability_container">
+   <div class="question-heading">Confirm your availability</div>
+   <div id="options" class="form-group">
+    <div class="radio"><input name="confirm_availability" id="radio1" type="radio" value="yes" checked=""><label for="radio1"> Yes, I am available to join immediately </label></div>
+    <div class="radio"><input name="confirm_availability" id="radio4" type="radio" value="no"><label for="radio4"> No <span>(Please specify your availability)</span></label></div>
+   </div>
+   <div class="confirm_availability_textarea form-group"><div id="confirm_availability_textarea_container">
+     <textarea name="confirm_availability_textarea" id="confirm_availability_textarea" class="textarea form-control" placeholder="Eg. I am available ..." style="display: none"></textarea></div></div>
+  </div>
+  <div class="questions-container"><h4 class=".question-heading additional-question-heading">Additional question(s)</h4>
+   <div class="form-group additional_question"><div class="assessment_question"><label> Have you completed your graduation? </label></div>
+    <div id="auto_resize_height_7547492"><div class="radio_group custom_question_boolean_container">
+     <div class="radio"><input name="custom_question_radio_7547492" type="radio" value="Yes" id="Yes_7547492" class="custom-question-answer"><label for="Yes_7547492">Yes</label></div>
+     <div class="radio"><input name="custom_question_radio_7547492" type="radio" value="No" id="No_7547492" class="custom-question-answer"><label for="No_7547492">No</label></div>
+    </div></div></div>
+   <div class="form-group additional_question"><div class="assessment_question"><label> Are you proficient in either Python or SQL? </label></div>
+    <span class="label_faded"> If you want to share any documents or files, please upload it on <a href="https://drive.example.org">Google Drive</a> and paste the link here. </span>
+    <div id="auto_resize_height_7547494"><div><textarea name="custom_question_text_7547494" id="custom_question_text_7547494" class="textarea form-control custom-question-answer" placeholder="Enter text ..."></textarea></div></div></div>
+  </div>
+  <div class="custom-resume-container form-group"> <h4 class="question-heading">Custom resume</h4> <span>(Optional)</span>
+   <input type="file" style="display: none;" id="custom_resume" name="custom_resume"> <input type="hidden" id="prefilled_custom_resume" name="prefilled_custom_resume" value="">
+   <label class="custom-resume-label" for="custom_resume"> Upload file </label>
+  </div>
+  <div class="submit_button_container "><input type="submit" name="submit" id="submit" class="btn btn-large " value="Submit"></div>
+ </div></div>
+</form>
+<script src="/fixture-form-page.js"></script>
+</body>
+</html>

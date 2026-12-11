@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>My Resume | Internshala</title>
+</head>
+<body>
+<div id="resume_container">
+  <h1 class="resume_name">Sample Student <a class="edit" href="/student/resume/edit/personal"><i class="ic-16-pencil"></i></a></h1>
+  <p class="resume_email">student@example.com</p>
+  <h2>Education <a class="edit" href="/student/resume/edit/education"><i class="ic-16-pencil"></i></a></h2>
+  <p>B.Sc. Statistics, Example University</p>
+  <h2>Skills <a class="edit" href="/student/resume/edit/skills"><i class="ic-16-pencil"></i></a></h2>
+  <p>Excel, SQL</p>
+  <a class="download_resume" href="/student/resume/download">Download resume</a>
+  <div class="proceed-btn-container">
+    <button class="btn btn-large education_incomplete proceed-btn"> Proceed to application </button>
+  </div>
+</div>
+
+<script>
+  // What happened on this page, kept across the navigation so a test can read it on the next page.
+  const events = JSON.parse(sessionStorage.getItem("resumeEvents") || "[]");
+  const record = (event) => {
+    events.push(`${event.type}:${event.target.className || event.target.tagName}`);
+    sessionStorage.setItem("resumeEvents", JSON.stringify(events));
+  };
+  for (const type of ["click", "input", "keydown"]) document.addEventListener(type, record);
+  document.querySelector(".proceed-btn").addEventListener("click", async () => {
+    // Opened from a job page: the job's name is the last part of the page that led here.
+    const slug = new URL(document.referrer).pathname.split("/").filter(Boolean).pop();
+    await fetch("/student/is_education_detail_filled", { method: "POST" });
+    location.href = `/application/form/${slug}`;
+  });
+</script>
+</body>
+</html>

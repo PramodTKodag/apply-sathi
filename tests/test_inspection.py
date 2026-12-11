@@ -11,6 +11,7 @@ from apply_sathi.portals.base import JobPortal, OffSiteNavigation
 from apply_sathi.portals.internshala import InternshalaPortal
 from apply_sathi.portals.naukri import NaukriPortal
 from test_internshala_portal import serve as serve_internshala
+from test_internshala_portal import serve_apply_flow
 from test_naukri_portal import no_sleep, serve
 
 BASE = "https://www.naukri.com"
@@ -143,15 +144,8 @@ INTERNSHALA_SUBMIT = (
 async def test_inspect_opens_the_apply_form_counts_it_and_leaves_without_submitting(
     browser_page: Page, tmp_path: Path
 ) -> None:
-    site = await serve_internshala(
-        browser_page,
-        {
-            INTERNSHALA_LISTING: "listing_page_1.html",
-            INTERNSHALA_JOB: "internship_easy.html",
-            "/fixture-form": "form_questions.html",
-            INTERNSHALA_SUBMIT: "submit_response.json",
-        },
-    )
+    site = await serve_apply_flow(browser_page, "form_questions.html", INTERNSHALA_JOB)
+    site.routes[INTERNSHALA_LISTING] = "listing_page_1.html"
     portal = InternshalaPortal(sleep=no_sleep, wait_timeout_ms=1_000)
 
     lines = await inspect_portal(
@@ -159,13 +153,15 @@ async def test_inspect_opens_the_apply_form_counts_it_and_leaves_without_submitt
     )
 
     report = "\n".join(lines)
-    assert "ok      easy apply button (2)" in report
+    assert "ok      apply now link (3)" in report
+    assert "MISSING pro-locked apply button (only locked jobs) (0)" in report
     assert "Apply form\n  ok      apply form (1)" in report
     assert "ok      cover letter editor (only some forms) (1)" in report
-    assert "MISSING availability options (only job forms) (0)" in report
+    assert "MISSING availability options (only some forms) (0)" in report
     assert "ok      employer question (only some forms) (3)" in report
     assert "ok      submit button (1)" in report
     assert ("POST", INTERNSHALA_SUBMIT) not in site.requests
+    assert ("POST", "/student/is_education_detail_filled") in site.requests
     assert browser_page.url == "about:blank"
     names = sorted(p.name.split("-", 2)[-1] for p in (tmp_path / "snap").iterdir())
     assert names == [
@@ -207,7 +203,7 @@ async def test_inspect_skips_the_apply_form_when_the_first_job_is_not_easy_apply
     )
 
     assert lines[-1] == "Apply form: not checked; the first job is not an easy apply"
-    assert ("GET", "/fixture-form") not in site.requests
+    assert not any(path.startswith("/student/interstitial/") for _, path in site.requests)
 
 
 async def test_inspect_never_opens_naukris_apply(browser_page: Page, tmp_path: Path) -> None:

@@ -166,9 +166,11 @@ refuse to start while the bot runs.
 - **Inspect.** `uv run apply-sathi inspect internshala --profile <id>` checks the listing and
   job pages. If the first job is an easy apply, it also opens the form, counts its fields and
   leaves the page without submitting; otherwise it reports the form as not checked.
-- **Applying.** Only easy-apply jobs are applied to; jobs with another kind of apply are
-  listed in the daily summary. Internshala sends the resume from your Internshala profile,
-  so keep it up to date there.
+- **Applying.** Only jobs with an Apply now button are applied to; jobs with another kind of
+  apply are listed in the daily summary, and PRO-locked jobs are skipped. The bot clicks Apply
+  now, then Proceed to application on your Internshala resume page (it changes nothing there),
+  and fills in the application form. Internshala sends the resume from your Internshala
+  profile, so keep it up to date there.
 - **Cover letters.** Claude writes a cover letter for each job from your profile facts. It
   is never saved for reuse.
 - **Unpaid.** An internship that says "Unpaid" counts as zero pay, so it is skipped unless

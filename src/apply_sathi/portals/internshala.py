@@ -39,6 +39,12 @@ LOGIN_URL = "https://internshala.com/login/student"
 SEARCH_SECTIONS = ("internships", "jobs", "fresher-jobs")
 INTERNSHIP_PATH = "/internship/detail/"
 JOB_PATH = "/job/detail/"
+# Where a job's Apply now link goes; the last segment is the job's name, as in its page URL.
+INTERSTITIAL_PATH = "/student/interstitial/application/"
+# The student's own resume, where the interstitial leads and the Proceed button is.
+RESUME_PATH = "/student/resume"
+# The full-page application form of one job; the last segment is the job's name.
+APPLICATION_FORM_PATH = "/application/form/"
 
 # Listing pages
 CARD = "div.individual_internship[internshipid][data-href]"
@@ -59,10 +65,10 @@ FACT_HEADING = ".item_heading"
 FACT_BODY = ".item_body"
 # Unverified: the "Part time" label on a job page.
 JOB_TYPE_LABEL = f"{DETAIL_VIEW} div.status-li > span"
-EASY_APPLY_BUTTON = (
-    "#top_easy_apply_button:not([disabled]):not(.disabled), "
-    "#easy_apply_button:not([disabled]):not(.disabled)"
-)
+# A job page links to its application in several places (top, narrow screens, bottom).
+APPLY_NOW_LINK = f'#details_container a[href^="{INTERSTITIAL_PATH}"]'
+# The button of a job that needs a paid Internshala subscription.
+PRO_LOCKED_BUTTON = "button.pro_locked_container"
 # Unverified: the disabled apply control of a job applied to before.
 ALREADY_APPLIED = (
     f'{DETAIL_VIEW} button:disabled:text-matches("already applied", "i"), '
@@ -73,11 +79,8 @@ CLOSED_MARKER = (
     f'{DETAIL_VIEW} input#status:not([value="active"]), '
     f'{DETAIL_VIEW} :text-matches("applications (are|for this (job|internship) have) closed", "i")'
 )
-# Unverified: apply controls other than easy apply (a multi-step or company-site apply).
-OTHER_APPLY_CONTROL = (
-    f"{DETAIL_VIEW} a.proceed-cta, {DETAIL_VIEW} button.proceed-btn, "
-    f"{DETAIL_VIEW} .buttons_container a[href]"
-)
+# Unverified: apply controls other than Apply now (a multi-step or company-site apply).
+OTHER_APPLY_CONTROL = f"{DETAIL_VIEW} a.proceed-cta, {DETAIL_VIEW} button.proceed-btn"
 # Session and challenges
 # Unverified: where a signed-in student lands; the login page sends a signed-out one away.
 DASHBOARD_URL = "https://internshala.com/student/dashboard"
@@ -106,15 +109,18 @@ JOB_SELECTORS = {
     "job details": DETAIL_VIEW,
     "job description": DESCRIPTION,
     "key facts": FACT_ITEM,
-    "easy apply button": EASY_APPLY_BUTTON,
+    "apply now link": APPLY_NOW_LINK,
+    "pro-locked apply button (only locked jobs)": f"{APPLY_NOW_LINK} {PRO_LOCKED_BUTTON}",
     "already-applied button (only applied jobs)": ALREADY_APPLIED,
     "closed-posting marker (only closed jobs)": CLOSED_MARKER,
     "other apply control (only non-easy jobs)": OTHER_APPLY_CONTROL,
     "job type label (only some jobs)": JOB_TYPE_LABEL,
 }
 
-# Apply form, loaded into the easy-apply modal by AJAX
-FORM = "#easy_apply_modal #application-form"
+# Resume page
+PROCEED_BUTTON = "button.proceed-btn"
+# Apply form page
+FORM = "form#application-form"
 COVER_LETTER_HOLDER = "#cover_letter_holder"
 AVAILABILITY = "#confirm_availability_container"
 EMPLOYER_QUESTION = ".form-group.additional_question"
@@ -127,8 +133,7 @@ COVER_LETTER_MAX_CHARS = 2048
 # Unverified: the cover letter's question text.
 COVER_LETTER_LABEL = 'label[for="cover_letter"]'
 AVAILABILITY_OPTION = 'input[name="confirm_availability"]'
-# Unverified: the availability question text.
-AVAILABILITY_LABEL = f"{AVAILABILITY} > label"
+AVAILABILITY_LABEL = f"{AVAILABILITY} .question-heading"
 # Unverified: an employer question's text.
 QUESTION_LABEL = ".assessment_question label"
 RADIO_INPUT = 'input[type="radio"]'
@@ -152,8 +157,8 @@ APPLY_FORM_SELECTORS = {
     "apply form": FORM,
     "cover letter editor (only some forms)": f"{FORM} {COVER_LETTER_HOLDER} {COVER_LETTER_EDITOR}",
     "cover letter label (only some forms)": f"{FORM} {COVER_LETTER_LABEL}",
-    "availability options (only job forms)": f"{FORM} {AVAILABILITY_OPTION}",
-    "availability question (only job forms)": f"{FORM} {AVAILABILITY_LABEL}",
+    "availability options (only some forms)": f"{FORM} {AVAILABILITY_OPTION}",
+    "availability question (only some forms)": f"{FORM} {AVAILABILITY_LABEL}",
     "employer question (only some forms)": f"{FORM} {EMPLOYER_QUESTION}",
     "employer question text (only some forms)": f"{FORM} {QUESTION_LABEL}",
     "submit button": SUBMIT_BUTTON,
@@ -209,6 +214,11 @@ _FORM_STATE = """([formSelector, inputSelector]) => {
 def is_internshala_url(url: str) -> bool:
     """True only for an https URL whose host is exactly an Internshala host."""
     return is_https_url_on(url, INTERNSHALA_HOSTS)
+
+
+def job_slug(url: str) -> str:
+    """A job's name: the last segment of its page URL, which its apply links and form repeat."""
+    return urlparse(url).path.rstrip("/").rpartition("/")[2]
 
 
 def search_link_problem(url: str) -> str | None:
@@ -278,6 +288,19 @@ async def _form_closed(page: Page) -> bool:
     return not await _form_open(page)
 
 
+async def _resume_page_ready(page: Page) -> bool:
+    on_resume_page = urlparse(page.url).path.rstrip("/") == RESUME_PATH
+    return on_resume_page and await page.locator(PROCEED_BUTTON).filter(visible=True).count() > 0
+
+
+async def _apply_step_reached(page: Page) -> bool:
+    return await _resume_page_ready(page) or await _form_open(page)
+
+
+async def _is_pro_locked(link: Locator) -> bool:
+    return await link.locator(PRO_LOCKED_BUTTON).count() > 0
+
+
 async def _choice_inputs(field: Locator, question: Question) -> Locator:
     """The field's option inputs, by the selector its options were read with, so an unrelated
     input in the field can never shift which option is chosen or read back."""
@@ -292,7 +315,7 @@ class InternshalaPortal:
     login_url = LOGIN_URL
     search_selectors = SEARCH_SELECTORS
     job_selectors = JOB_SELECTORS
-    # Opening the form sends nothing; only its Submit button does.
+    # Opening the form only runs Internshala's education check; it never sends an application.
     can_inspect_apply_form = True
     apply_form_selectors = APPLY_FORM_SELECTORS
 
@@ -467,28 +490,65 @@ class InternshalaPortal:
             return ApplyType.ALREADY_APPLIED
         if await page.locator(CLOSED_MARKER).count():
             return ApplyType.UNAVAILABLE
-        if await page.locator(EASY_APPLY_BUTTON).count():
+        links = await self._apply_now_links(page)
+        if any([await _is_pro_locked(link) for link in links]):
+            return ApplyType.UNAVAILABLE
+        if any([await link.is_visible() for link in links]):
             return ApplyType.EASY
         if await page.locator(OTHER_APPLY_CONTROL).count():
             return ApplyType.EXTERNAL
         return ApplyType.UNAVAILABLE
 
+    def _job_slug(self) -> str:
+        if self._job_url is None:
+            raise PageLayoutChanged("no job page was opened before applying")
+        return job_slug(self._job_url)
+
+    async def _apply_now_links(self, page: Page) -> list[Locator]:
+        """The job page's Apply now links that lead to this job's application, and no other's."""
+        wanted = f"{INTERSTITIAL_PATH}{self._job_slug()}"
+        links = await page.locator(APPLY_NOW_LINK).all()
+        return [link for link in links if await link.get_attribute("href") == wanted]
+
     async def start_apply(self, page: Page) -> ApplyStartOutcome:
+        """Open the job's application form the way Internshala does: Apply now on the job page,
+        then Proceed to application on the student's resume page, which lands on the form page."""
         await self._guard(page)
-        button = page.locator(EASY_APPLY_BUTTON).filter(visible=True)
-        if await button.count() == 0:
-            raise PageLayoutChanged("easy apply button not found")
+        links = await self._apply_now_links(page)
+        if any([await _is_pro_locked(link) for link in links]):
+            raise PageLayoutChanged("the job is PRO-locked")
+        links = [link for link in links if await link.is_visible()]
+        if not links:
+            raise PageLayoutChanged("Apply now link not found")
         self._handled = set()
         self._current = None
         self._state_at_read = None
         await self._pause(1.0, 2.5)
-        await button.first.click(timeout=self._timeout_ms)
-        try:
-            await page.locator(FORM).first.wait_for(state="visible", timeout=self._timeout_ms)
-        except PlaywrightTimeoutError:
+        await links[0].click(timeout=self._timeout_ms)
+        if not await self._wait_until(page, lambda: _apply_step_reached(page)):
             await self._guard(page)
-            raise PageLayoutChanged("the application form did not open") from None
+            if urlparse(page.url).path.rstrip("/") == RESUME_PATH:
+                raise PageLayoutChanged("the resume page has no Proceed to application button")
+            raise PageLayoutChanged("the application form did not open")
         await self._guard(page)
+        if await _resume_page_ready(page):
+            await self._pause(1.5, 3.0)
+            # The page may have changed during the pause; only the resume page gets the click.
+            await self._guard(page)
+            if not await _resume_page_ready(page):
+                raise PageLayoutChanged("the resume page changed before Proceed to application")
+            await (
+                page.locator(PROCEED_BUTTON)
+                .filter(visible=True)
+                .first.click(timeout=self._timeout_ms)
+            )
+            if not await self._wait_until(page, lambda: _form_open(page)):
+                await self._guard(page)
+                raise PageLayoutChanged("the application form did not open")
+            await self._guard(page)
+        wanted = f"{APPLICATION_FORM_PATH}{self._job_slug()}"
+        if urlparse(page.url).path.rstrip("/") != wanted:
+            raise PageLayoutChanged("the application form opened for a different job")
         return ApplyStartOutcome.QUESTIONS
 
     def _fields(self, page: Page) -> Locator:
@@ -677,7 +737,8 @@ class InternshalaPortal:
         return await self.confirm_applied(page)
 
     async def submit_application(self, page: Page) -> None:
-        """Click the form's Submit once, then wait for the form to close as Internshala sends it.
+        """Click the form's Submit once, then wait for the form to leave the page as Internshala
+        sends it.
 
         Nothing else is clicked: the "similar jobs" overlay that follows is left alone.
         """
