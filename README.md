@@ -143,6 +143,17 @@ turn it off.
 
 ## Internshala
 
+Turn it on in this order: `login` and `inspect` only accept an enabled portal, and they
+refuse to start while the bot runs.
+
+1. Stop the bot: `uv run apply-sathi uninstall-service`, or Ctrl-C in the terminal running
+   `uv run apply-sathi run`.
+2. Set `portals.internshala.enabled: true` and add `search_urls` (see **Search links**).
+3. `uv run apply-sathi login internshala --profile <id>` (see **Login**).
+4. `uv run apply-sathi inspect internshala --profile <id>` (see **Inspect**).
+5. Start it again: `uv run apply-sathi install-service`, or `uv run apply-sathi run` in a
+   terminal.
+
 - **Search links.** In `profiles/<id>/config/search.yaml`, set `portals.internshala.enabled:
   true` and paste listing links into `search_urls`. Each link must be on internshala.com,
   sit under `/internships/`, `/jobs/` or `/fresher-jobs/`, and have no `?…` part: Internshala
