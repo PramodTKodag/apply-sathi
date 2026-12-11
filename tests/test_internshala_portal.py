@@ -1,3 +1,4 @@
+import json
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -27,9 +28,14 @@ BASE = "https://internshala.com"
 LISTING = "/internships/data-analytics-internship-in-mumbai/"
 INTERNSHIP = "/internship/detail/data-analytics-internship-in-mumbai-at-example-labs1800000001"
 JOB = "/job/detail/fresher-data-analyst-job-in-mumbai-at-example-labs1800000101"
-FORM_PATH = "/fixture-form"
+OTHER_INTERNSHIP = (
+    "/internship/detail/business-analytics-internship-in-mumbai-at-sample-traders1800000002"
+)
 SUBMIT_PATH = "/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001"
-JOB_SUBMIT_PATH = "/application/submit/fresher-data-analyst-job-in-mumbai-at-example-labs1800000101"
+RESUME_PATH = "/student/resume"
+RESUME_REDIRECT = f"{RESUME_PATH}?detail_source=resume_intermediate"
+EDUCATION_CHECK_PATH = "/student/is_education_detail_filled"
+FORM_SCRIPT_PATH = "/fixture-form-page.js"
 COVER_LETTER = Question(
     "Why should you be hired for this role?", QuestionKind.TEXT, max_length=2048, tailored=True
 )
@@ -49,29 +55,80 @@ async def page() -> AsyncIterator[Page]:
         await browser.close()
 
 
-class Site:
-    """Fixture files served by path; every request's method and path is recorded."""
+CONTENT_TYPES = {".json": "application/json", ".js": "text/javascript"}
 
-    def __init__(self, routes: dict[str, str]) -> None:
+
+class Site:
+    """Fixture files served by path, and redirects; every request's method and path is recorded.
+
+    `__SLUG__` in a fixture becomes the last segment of the path asked for, like a job's name.
+    """
+
+    def __init__(self, routes: dict[str, str], redirects: dict[str, str]) -> None:
         self.routes = routes
+        self.redirects = redirects
         self.requests: list[tuple[str, str]] = []
 
     async def handle(self, route: Route) -> None:
         path = urlparse(route.request.url).path
         self.requests.append((route.request.method, path))
+        if path in self.redirects:
+            # A script redirect: the browser routes a fulfilled 302's target around this handler.
+            await route.fulfill(
+                content_type="text/html",
+                body=f"<script>location.replace({json.dumps(self.redirects[path])})</script>",
+            )
+            return
         name = self.routes.get(path)
         if name is None:
             await route.fulfill(status=404, body="not found")
             return
-        content_type = "application/json" if name.endswith(".json") else "text/html"
-        body = (FIXTURES / name).read_text()
+        content_type = CONTENT_TYPES.get(Path(name).suffix, "text/html")
+        body = (FIXTURES / name).read_text().replace("__SLUG__", slug_of(path))
         await route.fulfill(status=200, content_type=content_type, body=body)
 
 
-async def serve(page: Page, routes: dict[str, str]) -> Site:
-    site = Site(routes)
+async def serve(
+    page: Page, routes: dict[str, str], redirects: dict[str, str] | None = None
+) -> Site:
+    site = Site(routes, redirects or {})
     await page.route("**/*", site.handle)
     return site
+
+
+def slug_of(path: str) -> str:
+    return path.rstrip("/").rpartition("/")[2]
+
+
+def interstitial_path(job_path: str) -> str:
+    return f"/student/interstitial/application/{slug_of(job_path)}"
+
+
+def form_page_path(job_path: str) -> str:
+    return f"/application/form/{slug_of(job_path)}"
+
+
+def submit_path(job_path: str) -> str:
+    return f"/application/submit/{slug_of(job_path)}"
+
+
+async def serve_apply_flow(
+    page: Page, form: str, job_path: str = INTERNSHIP, *, via_resume_page: bool = True
+) -> Site:
+    """The live apply flow of one job: its page, the interstitial that redirects to the student's
+    resume page (or straight to the form page), the education check and the full-page form."""
+    routes = {
+        job_path: "internship_easy.html",
+        form_page_path(job_path): form,
+        FORM_SCRIPT_PATH: "form_page.js",
+        submit_path(job_path): "submit_response.json",
+    }
+    redirects = {interstitial_path(job_path): form_page_path(job_path)}
+    if via_resume_page:
+        routes[RESUME_PATH] = "student_resume.html"
+        routes[EDUCATION_CHECK_PATH] = "education_check_response.json"
+        redirects = {interstitial_path(job_path): RESUME_REDIRECT}
+    return await serve(page, routes, redirects)
 
 
 def portal() -> InternshalaPortal:
@@ -258,7 +315,10 @@ async def test_an_unpaid_internship_says_so_in_its_facts(page: Page) -> None:
 @pytest.mark.parametrize(
     ("fixture", "apply_type"),
     [
+        ("internship_easy.html", ApplyType.EASY),
         ("internship_already_applied.html", ApplyType.ALREADY_APPLIED),
+        ("internship_pro_locked.html", ApplyType.UNAVAILABLE),
+        ("internship_other_job_link.html", ApplyType.UNAVAILABLE),
         ("job_external.html", ApplyType.EXTERNAL),
         ("job_closed.html", ApplyType.UNAVAILABLE),
     ],
@@ -344,20 +404,162 @@ async def test_logged_out_when_the_dashboard_sends_to_the_login_page(page: Page)
 
 
 async def open_form(page: Page, form: str, job_path: str = INTERNSHIP) -> InternshalaPortal:
-    """Serve the easy-apply job page with `form` as its form, open the job and start applying."""
-    await serve(
-        page,
-        {
-            job_path: "internship_easy.html",
-            FORM_PATH: form,
-            SUBMIT_PATH: "submit_response.json",
-            JOB_SUBMIT_PATH: "submit_response.json",
-        },
-    )
+    """Serve the apply flow of the job with `form` as its form page, open the job and start
+    applying."""
+    await serve_apply_flow(page, form, job_path)
     internshala = portal()
     await internshala.get_job(page, card(job_path))
     assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
     return internshala
+
+
+async def test_apply_goes_from_the_job_page_through_the_resume_page_to_the_form(
+    page: Page,
+) -> None:
+    site = await serve_apply_flow(page, "form_live.html")
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
+
+    assert page.url == f"{BASE}{form_page_path(INTERNSHIP)}"
+    visited = [path for _, path in site.requests if not path.startswith("/recaptcha/")]
+    assert visited == [
+        INTERNSHIP,
+        interstitial_path(INTERNSHIP),
+        RESUME_PATH,
+        EDUCATION_CHECK_PATH,
+        form_page_path(INTERNSHIP),
+        FORM_SCRIPT_PATH,
+    ]
+    assert not any(path.startswith("/application/submit/") for _, path in site.requests)
+    assert [method for method, path in site.requests if path == EDUCATION_CHECK_PATH] == ["POST"]
+
+
+async def test_the_resume_page_gets_one_click_on_proceed_and_nothing_typed(page: Page) -> None:
+    await serve_apply_flow(page, "form_live.html")
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    await internshala.start_apply(page)
+
+    events = await page.evaluate("JSON.parse(sessionStorage.getItem('resumeEvents'))")
+    assert events == ["click:btn btn-large education_incomplete proceed-btn"]
+
+
+async def test_the_live_form_reads_its_availability_and_employer_questions(page: Page) -> None:
+    internshala = await open_form(page, "form_live.html")
+    expected = [
+        Question(
+            "Confirm your availability",
+            QuestionKind.SINGLE_CHOICE,
+            options=(
+                "Yes, I am available to join immediately",
+                "No (Please specify your availability)",
+            ),
+        ),
+        Question(
+            "Have you completed your graduation?",
+            QuestionKind.SINGLE_CHOICE,
+            options=("Yes", "No"),
+        ),
+        Question("Are you proficient in either Python or SQL?", QuestionKind.TEXT),
+    ]
+    answers = [expected[0].options[0], "Yes", "Yes, both"]
+
+    for question, answer in zip(expected, answers, strict=True):
+        assert await internshala.read_question(page) == question
+        await internshala.answer_question(page, question, answer)
+
+    assert await internshala.read_question(page) is None
+    assert await page.locator("#Yes_7547492").is_checked()
+    assert await page.locator("#custom_question_text_7547494").input_value() == "Yes, both"
+
+
+async def test_an_interstitial_that_goes_straight_to_the_form_page_also_works(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html", via_resume_page=False)
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
+
+    assert await internshala.read_question(page) == COVER_LETTER
+    assert all(path != RESUME_PATH for _, path in site.requests)
+
+
+async def test_a_form_page_url_with_a_trailing_slash_is_the_same_job(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html", via_resume_page=False)
+    site.redirects[interstitial_path(INTERNSHIP)] = f"{form_page_path(INTERNSHIP)}/"
+    site.routes[f"{form_page_path(INTERNSHIP)}/"] = "form_cover_letter.html"
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
+
+
+async def test_a_visible_apply_link_is_clicked_when_an_earlier_one_is_hidden(page: Page) -> None:
+    await serve_apply_flow(page, "form_cover_letter.html")
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await page.evaluate("document.querySelector('.top_apply_now_cta').style.display = 'none'")
+
+    assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
+
+
+async def test_a_pro_locked_job_is_never_applied_to(page: Page) -> None:
+    site = await serve(page, {INTERNSHIP: "internship_pro_locked.html"})
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(PageLayoutChanged, match="Apply now link not found"):
+        await internshala.start_apply(page)
+    assert site.requests == [("GET", INTERNSHIP)]
+
+
+async def test_a_resume_page_without_proceed_is_a_layout_change(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html")
+    await page.add_init_script(
+        "document.addEventListener('DOMContentLoaded', () =>"
+        " document.querySelector('.proceed-btn')?.remove())"
+    )
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(PageLayoutChanged, match="no Proceed to application button"):
+        await internshala.start_apply(page)
+    assert ("GET", form_page_path(INTERNSHIP)) not in site.requests
+
+
+async def test_a_form_page_that_never_opens_is_a_layout_change(page: Page) -> None:
+    site = await serve_apply_flow(page, "listing_empty.html")
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(PageLayoutChanged, match="the application form did not open"):
+        await internshala.start_apply(page)
+    assert not any(path.startswith("/application/submit/") for _, path in site.requests)
+
+
+async def test_a_form_page_for_another_job_is_a_layout_change(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html", via_resume_page=False)
+    site.redirects[interstitial_path(INTERNSHIP)] = form_page_path(OTHER_INTERNSHIP)
+    site.routes[form_page_path(OTHER_INTERNSHIP)] = "form_cover_letter.html"
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(PageLayoutChanged, match="form opened for a different job"):
+        await internshala.start_apply(page)
+
+
+async def test_an_apply_step_that_leaves_internshala_is_stopped(page: Page) -> None:
+    site = await serve_apply_flow(page, "form_cover_letter.html", via_resume_page=False)
+    site.redirects[interstitial_path(INTERNSHIP)] = "https://jobs.example.org/apply/1"
+    internshala = portal()
+    await internshala.get_job(page, card())
+
+    with pytest.raises(OffSiteNavigation):
+        await internshala.start_apply(page)
+    assert page.url == "about:blank"
 
 
 async def test_the_cover_letter_is_a_tailored_text_question(page: Page) -> None:
@@ -450,7 +652,9 @@ async def test_an_unrelated_radio_in_the_availability_field_never_shifts_the_cho
     internshala = await open_form(page, "form_availability_cover_letter.html", job_path=JOB)
     await page.evaluate(
         """() => {
-            const question = document.querySelector("#confirm_availability_container > label");
+            const question = document.querySelector(
+                "#confirm_availability_container .question-heading"
+            );
             question.insertAdjacentHTML(
                 "afterend", '<input type="radio" id="newsletter" name="newsletter" value="yes">'
             );
@@ -590,14 +794,7 @@ async def test_a_takeover_after_the_last_answer_blocks_submit_without_a_click(pa
 
 
 async def test_the_application_is_confirmed_by_reloading_the_job_page(page: Page) -> None:
-    site = await serve(
-        page,
-        {
-            INTERNSHIP: "internship_easy.html",
-            FORM_PATH: "form_cover_letter.html",
-            SUBMIT_PATH: "submit_response.json",
-        },
-    )
+    site = await serve_apply_flow(page, "form_cover_letter.html")
     internshala = portal()
     await internshala.get_job(page, card())
     await internshala.start_apply(page)
@@ -640,14 +837,7 @@ async def test_a_form_that_stays_open_after_submit_is_a_layout_change(page: Page
 
 
 async def test_abandoning_leaves_the_form_unsent(page: Page) -> None:
-    site = await serve(
-        page,
-        {
-            INTERNSHIP: "internship_easy.html",
-            FORM_PATH: "form_cover_letter.html",
-            SUBMIT_PATH: "submit_response.json",
-        },
-    )
+    site = await serve_apply_flow(page, "form_cover_letter.html")
     internshala = portal()
     await internshala.get_job(page, card())
     await internshala.start_apply(page)
@@ -661,14 +851,7 @@ async def test_abandoning_leaves_the_form_unsent(page: Page) -> None:
 
 
 async def test_the_owner_submitting_after_a_takeover_is_confirmed(page: Page) -> None:
-    site = await serve(
-        page,
-        {
-            INTERNSHIP: "internship_easy.html",
-            FORM_PATH: "form_cover_letter.html",
-            SUBMIT_PATH: "submit_response.json",
-        },
-    )
+    site = await serve_apply_flow(page, "form_cover_letter.html")
     internshala = portal()
     await internshala.get_job(page, card())
     await internshala.start_apply(page)
