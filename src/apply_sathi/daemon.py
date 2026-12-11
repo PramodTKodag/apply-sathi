@@ -500,9 +500,12 @@ class Daemon:
                 ):
                     await self._needs_human(job, TAKEOVER_WITHOUT_SUCCESS)
                     return True
-            elif not await portal.confirm_applied(self._page):
-                may_have_applied = False
-                raise PageLayoutChanged("no success message after applying")
+            else:
+                if outcome is ApplyStartOutcome.QUESTIONS:
+                    await portal.submit_application(self._page)
+                if not await portal.confirm_applied(self._page):
+                    may_have_applied = False
+                    raise PageLayoutChanged("no success message after applying")
         except PortalBlocked as exc:
             await self._needs_human(job, f"{job.portal.capitalize()} showed a {exc.kind} check")
             await self._on_block(job.portal, exc)

@@ -114,6 +114,8 @@ class FakePortal:
     login_url: str = "https://www.naukri.com/nlogin/login"
     search_selectors: dict[str, str] = field(default_factory=dict)
     job_selectors: dict[str, str] = field(default_factory=dict)
+    can_inspect_apply_form: bool = False
+    apply_form_selectors: dict[str, str] = field(default_factory=dict)
     logged_in: bool = True
     searches: int = 0
     searched_urls: list[str] = field(default_factory=list)
@@ -137,6 +139,9 @@ class FakePortal:
     confirm_error: Exception | None = None
     confirm_calls: int = 0
     takeover_waits: list[float] = field(default_factory=list)
+    submit_error: Exception | None = None
+    # The apply steps in the order the daemon took them: "answer", "submit", "confirm".
+    steps: list[str] = field(default_factory=list)
 
     async def is_logged_in(self, page: Page) -> bool:
         return self.logged_in
@@ -185,6 +190,7 @@ class FakePortal:
         if self.answer_error:
             raise self.answer_error
         self.answers.append((question.text, answer))
+        self.steps.append("answer")
 
     async def upload_file(self, page: Page, question: Question, path: Path) -> None:
         self._check_still_on_screen(question)
@@ -207,7 +213,13 @@ class FakePortal:
             raise self.takeover_result_error
         return self.takeover_result
 
+    async def submit_application(self, page: Page) -> None:
+        self.steps.append("submit")
+        if self.submit_error:
+            raise self.submit_error
+
     async def confirm_applied(self, page: Page) -> bool:
+        self.steps.append("confirm")
         self.confirm_calls += 1
         if self.confirm_error:
             raise self.confirm_error
@@ -699,6 +711,78 @@ async def test_apply_answers_questions_and_records_success(app_config: AppConfig
     assert any(text.startswith("✅ Applied to") for text in sent_texts(h))
 
 
+async def test_the_form_is_submitted_after_the_answers_and_before_the_success_check(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, questions=[NOTICE])
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["answer", "submit", "confirm"]
+    assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+async def test_a_form_without_questions_is_submitted_too(app_config: AppConfig) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))})
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["submit", "confirm"]
+    assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+async def test_an_apply_the_portal_sent_at_once_is_not_submitted_again(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, start=ApplyStartOutcome.SUBMITTED)
+    h = harness(app_config, portal)
+    approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["confirm"]
+
+
+@pytest.mark.parametrize(
+    ("shows_applied", "status"), [(True, JobStatus.APPLIED), (False, JobStatus.FAILED)]
+)
+async def test_a_failed_submit_checks_whether_the_application_went_through(
+    app_config: AppConfig, shows_applied: bool, status: JobStatus
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        submit_error=PageLayoutChanged("the form stayed open after Submit"),
+        confirm=shows_applied,
+    )
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["answer", "submit", "confirm"]
+    assert h.store.get_job(job_id).status is status
+
+
+async def test_nothing_is_submitted_when_a_question_goes_unanswered(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, questions=[ASKED])
+    h = harness(app_config, portal)
+    h.claude.queue(CLAUDE_NEEDS_HUMAN)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == []
+    assert portal.abandoned
+    assert h.store.get_job(job_id).status is JobStatus.NEEDS_HUMAN
+
+
 def logged_answers(store: Store) -> list[tuple[str, str, str]]:
     rows = store._db.execute(
         "SELECT question_text, source, answer_text FROM answers_log ORDER BY id"
@@ -982,6 +1066,7 @@ async def test_a_takeover_found_just_before_the_bot_acts_hands_the_job_to_the_ow
     assert portal.reads == 1
     assert portal.uploads == []
     assert portal.answers == []
+    assert portal.steps == []
     assert logged_answers(h.store) == []
     assert portal.takeover_waits == [30]
     assert not portal.abandoned

@@ -63,6 +63,8 @@ class Question:
     kind: QuestionKind
     options: tuple[str, ...] = ()
     max_length: int | None = None
+    # The answer depends on the job (a cover letter): it is written for each job, never saved.
+    tailored: bool = False
 
     def __post_init__(self) -> None:
         if not self.text.strip():
@@ -151,6 +153,10 @@ class JobPortal(Protocol):
     login_url: str
     search_selectors: Mapping[str, str]
     job_selectors: Mapping[str, str]
+    # Whether `inspect` may open the apply form to count apply_form_selectors: only when
+    # opening it can never send an application.
+    can_inspect_apply_form: bool
+    apply_form_selectors: Mapping[str, str]
 
     def search_url(self, url: str, salary: SalaryRange) -> str:
         """The URL to open for a configured search URL, narrowed to the salary range."""
@@ -190,6 +196,11 @@ class JobPortal(Protocol):
 
     async def wait_for_takeover_result(self, page: Page, timeout_seconds: float) -> bool:
         """After a takeover, wait without acting; True once the portal shows success."""
+        ...
+
+    async def submit_application(self, page: Page) -> None:
+        """Send the application once every question is answered; a no-op where the last answer
+        already sent it."""
         ...
 
     async def confirm_applied(self, page: Page) -> bool: ...
