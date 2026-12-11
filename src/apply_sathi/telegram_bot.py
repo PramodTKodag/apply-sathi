@@ -381,10 +381,15 @@ def _shown_answer(question: Question, answer: str) -> str:
 
 
 def _describe_suggestion(question: Question, suggestion: ResolvedAnswer) -> str:
+    """The suggestion exactly as it would be sent, so the owner approves what they have read.
+
+    Validation already holds it to the question's max_length, which keeps the message within
+    one Telegram message.
+    """
     keys = ", ".join(key.replace("_", " ") for key in suggestion.fact_keys)
     if SENSITIVE_FACT_KEYS.intersection(suggestion.fact_keys):
         return f"a value from your profile ({keys})"
-    return f"{_clip(_shown_answer(question, suggestion.text), 300)} (from your profile: {keys})"
+    return f"{_shown_answer(question, suggestion.text)} (from your profile: {keys})"
 
 
 def _has_option_buttons(question: Question) -> bool:

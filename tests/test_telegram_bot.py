@@ -712,6 +712,22 @@ def test_suggestion_citing_ctc_hides_the_number() -> None:
     assert "26.75" not in text
 
 
+def test_a_long_suggested_answer_is_shown_in_full_within_one_message() -> None:
+    letter = ("I enjoy cleaning messy data and explaining what it shows. " * 20).strip()
+    letter = f"{letter}\n\n{letter}"[:2048]
+    suggestion = ResolvedAnswer(letter, AnswerSource.CLAUDE, ("skills", "highest_education"))
+    question = Question(
+        "Why should you be hired for this role? " * 20,
+        QuestionKind.TEXT,
+        max_length=2048,
+        tailored=True,
+    )
+    job = job_record(title="Data Analytics Intern " * 10, company="Example Labs " * 15)
+    text = format_question_message(job, question, suggestion, 600)
+    assert letter in text
+    assert len(text) <= 4096  # Telegram's limit for one message
+
+
 def test_digest() -> None:
     text = format_digest(
         date(2026, 12, 8),
