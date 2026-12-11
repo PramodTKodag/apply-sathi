@@ -97,6 +97,7 @@ JOB_SELECTORS = {
     "key facts": FACT_ITEM,
     "easy apply button": EASY_APPLY_BUTTON,
     "already-applied button (only applied jobs)": ALREADY_APPLIED,
+    "closed-posting marker (only closed jobs)": CLOSED_MARKER,
     "other apply control (only non-easy jobs)": OTHER_APPLY_CONTROL,
     "job type label (only some jobs)": JOB_TYPE_LABEL,
 }
@@ -288,12 +289,21 @@ class InternshalaPortal:
             if listing_path(page.url) != listing_path(url):
                 # Internshala answers an unknown listing with a broader one; its jobs are not
                 # what the link asked for.
-                logger.warning(
-                    "search link %s opened %s instead; it gives no jobs until it is fixed",
+                if number == 1:
+                    logger.warning(
+                        "search link %s opened %s instead; it gives no jobs until it is fixed",
+                        url,
+                        urlparse(page.url).path,
+                    )
+                    return []
+                # The link works; it just has no page this far.
+                logger.info(
+                    "search link %s has no page %d (opened %s); paging stops",
                     url,
+                    number,
                     urlparse(page.url).path,
                 )
-                return []
+                break
             matching, banner_shown = await page.evaluate(
                 _CARDS_BEFORE_BANNER, [CARD, NO_MORE_RESULTS_BANNER]
             )

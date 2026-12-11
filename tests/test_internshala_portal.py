@@ -114,24 +114,43 @@ async def test_search_follows_pages_until_one_has_nothing_new(page: Page) -> Non
         page,
         {
             listing: "listing_page_2.html",
-            f"{listing}page-2/": "listing_page_2.html",
-            f"{listing}page-3/": "listing_empty.html",
+            f"{listing}page-2/": "listing_next_page.html",
+            f"{listing}page-3/": "listing_next_page.html",
+            f"{listing}page-4/": "listing_empty.html",
         },
+    )
+
+    cards = await portal().search(page, f"{BASE}{listing}", max_pages=4)
+
+    assert [c.portal_job_id for c in cards] == ["4100004", "4100001", "4100005"]
+    assert ("GET", f"{listing}page-2/") in site.requests
+    assert ("GET", f"{listing}page-3/") in site.requests
+    assert ("GET", f"{listing}page-4/") not in site.requests
+
+
+async def test_an_empty_later_page_ends_the_search(page: Page) -> None:
+    listing = "/internships/python-internship-in-mumbai/"
+    site = await serve(
+        page, {listing: "listing_page_2.html", f"{listing}page-2/": "listing_empty.html"}
     )
 
     cards = await portal().search(page, f"{BASE}{listing}", max_pages=3)
 
     assert [c.portal_job_id for c in cards] == ["4100004", "4100001"]
-    assert ("GET", f"{listing}page-3/") not in site.requests
+    assert ("GET", f"{listing}page-2/") in site.requests
 
 
-async def test_an_empty_later_page_ends_the_search(page: Page) -> None:
+async def test_max_pages_caps_the_paging(page: Page) -> None:
     listing = "/internships/python-internship-in-mumbai/"
-    await serve(page, {listing: "listing_page_2.html", f"{listing}page-2/": "listing_empty.html"})
+    site = await serve(
+        page,
+        {listing: "listing_page_2.html", f"{listing}page-2/": "listing_next_page.html"},
+    )
 
-    cards = await portal().search(page, f"{BASE}{listing}", max_pages=3)
+    cards = await portal().search(page, f"{BASE}{listing}", max_pages=1)
 
     assert [c.portal_job_id for c in cards] == ["4100004", "4100001"]
+    assert ("GET", f"{listing}page-2/") not in site.requests
 
 
 async def test_a_banner_first_means_no_matching_jobs(page: Page) -> None:
@@ -171,6 +190,28 @@ async def test_a_redirected_search_link_gives_no_cards_and_a_warning(
 
     assert cards == []
     assert f"search link {BASE}{listing} opened /internships/ instead" in caplog.text
+
+
+async def test_a_later_page_redirect_keeps_the_cards_found_so_far(
+    page: Page, caplog: pytest.LogCaptureFixture
+) -> None:
+    listing = "/internships/python-internship-in-mumbai/"
+    site = await serve(
+        page,
+        {
+            listing: "listing_page_2.html",
+            f"{listing}page-2/": "listing_redirected.html",
+            f"{listing}page-3/": "listing_next_page.html",
+        },
+    )
+
+    with caplog.at_level(logging.WARNING):
+        cards = await portal().search(page, f"{BASE}{listing}", max_pages=3)
+
+    assert [c.portal_job_id for c in cards] == ["4100004", "4100001"]
+    assert ("GET", f"{listing}page-2/") in site.requests
+    assert ("GET", f"{listing}page-3/") not in site.requests
+    assert "search link" not in caplog.text
 
 
 # ---- job pages ---------------------------------------------------------------------------------
