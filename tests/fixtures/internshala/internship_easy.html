@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Data Analytics Internship in Mumbai at Example Labs</title>
+<style>.modal { display: none; }</style>
+</head>
+<body>
+<div id="details_container">
+<div class="detail_view">
+  <div class="individual_internship" id="individual_internship_4100001" internshipId="4100001">
+    <h1 class="heading_title">Data Analytics - Internship</h1>
+    <div class="heading_4_5 profile">Data Analytics</div>
+    <a class="link_display_like_text" href="/company/example-labs-1">Example Labs</a>
+    <div id="location_names"><span><a href="/internships/internship-in-mumbai">Mumbai</a></span></div>
+    <div class="other_detail_item"><div class="item_heading">Start Date</div><div class="item_body" id="start-date-first">Immediately</div></div>
+    <div class="other_detail_item"><div class="item_heading">Duration</div><div class="item_body">3 Months</div></div>
+    <div class="other_detail_item"><div class="item_heading">Stipend</div><div class="item_body"><span class="stipend">₹ 10,000 - 15,000 /month</span></div></div>
+    <div class="other_detail_item"><div class="item_heading">Apply By</div><div class="item_body">31 Dec' 26</div></div>
+    <button id="top_easy_apply_button" class="btn btn-primary top_easy_apply">Apply now</button>
+  </div>
+  <div class="internship_details">
+    <h2 class="about_heading">About the internship</h2>
+    <div class="text-container">Clean weekly sales data in Excel and SQL, and build simple dashboards for the sales team.</div>
+    <h3 class="skills_heading">Skill(s) required</h3>
+    <div class="round_tabs_container"><span class="round_tabs">Excel</span><span class="round_tabs">SQL</span></div>
+    <p class="section_heading">Who can apply</p>
+    <div class="who_can_apply"><p>1. are available for full time (in-office) internship</p><p>2. are from Mumbai only</p></div>
+    <h3 class="perks_heading">Perks</h3>
+    <div class="round_tabs_container"><span class="round_tabs">Certificate</span></div>
+    <p class="section_heading">Number of openings</p>
+    <div class="text-container">2</div>
+    <p>Note: you cannot apply with an incomplete profile.</p>
+  </div>
+  <div class="buttons_container">
+    <input type="hidden" id="status" value="active">
+    <button id="easy_apply_button" class="btn btn-large easy_apply">Apply now</button>
+  </div>
+</div>
+</div>
+
+<div id="easy_apply_modal" class="modal"><div class="modal-dialog"><div id="form-container"></div></div></div>
+<div id="similar_jobs_modal" class="modal">
+  <h3>Application sent!</h3>
+  <p>Apply to more opportunities to increase your chances of getting hired</p>
+  <button id="apply_to_similar" class="btn btn-primary">Apply to similar internships</button>
+</div>
+
+<div class="grecaptcha-badge" style="visibility: hidden"><iframe title="reCAPTCHA" src="https://www.google.com/recaptcha/enterprise/anchor?size=invisible"></iframe></div>
+<div style="visibility: hidden; position: absolute; top: -10000px"><iframe title="recaptcha challenge expires in two minutes" src="https://www.google.com/recaptcha/enterprise/bframe?k=test"></iframe></div>
+
+<script>
+  window.submits = 0;
+  window.clicked = [];
+  let started = false;
+  document.addEventListener("click", (event) => window.clicked.push(event.target.id));
+  for (const button of document.querySelectorAll("#top_easy_apply_button, #easy_apply_button")) {
+    button.addEventListener("click", async () => {
+      const response = await fetch("/fixture-form");
+      document.getElementById("form-container").innerHTML = await response.text();
+      document.getElementById("easy_apply_modal").style.display = "block";
+    });
+  }
+  document.getElementById("apply_to_similar").addEventListener("click", () => {
+    window.similarClicked = true;
+  });
+  document.addEventListener("input", (event) => {
+    started = true;
+    const editor = event.target.closest(".ql-editor");
+    if (editor) document.querySelector('textarea[name="cover_letter"]').value = editor.innerText;
+  });
+  document.addEventListener("change", (event) => {
+    started = true;
+    if (event.target.name === "confirm_availability") {
+      const reason = document.querySelector('textarea[name="confirm_availability_textarea"]');
+      reason.style.display = event.target.value === "no" ? "block" : "none";
+    }
+  });
+  document.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    window.submits += 1;
+    const form = event.target;
+    const response = await fetch(form.getAttribute("action"), { method: "POST", body: new FormData(form) });
+    const result = await response.json();
+    if (result.success) {
+      started = false;
+      document.getElementById("easy_apply_modal").style.display = "none";
+      document.getElementById("similar_jobs_modal").style.display = "block";
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (started) {
+      event.preventDefault();
+      event.returnValue = "Your application is incomplete.";
+    }
+  });
+</script>
+</body>
+</html>
