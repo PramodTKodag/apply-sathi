@@ -489,6 +489,33 @@ async def test_submit_clicks_only_submit_and_never_the_similar_jobs_overlay(page
     assert await page.evaluate("window.similarClicked") is None
 
 
+async def test_a_takeover_between_an_answer_and_the_next_read_keeps_the_owners_text(
+    page: Page,
+) -> None:
+    internshala = await open_form(page, "form_questions.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await page.locator("#question_1").fill("The owner's own words")
+
+    with pytest.raises(TakenOverInBrowser):
+        await internshala.read_question(page)
+    assert await page.locator("#question_1").input_value() == "The owner's own words"
+
+
+async def test_a_takeover_after_the_last_answer_blocks_submit_without_a_click(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await page.locator(".ql-editor").fill("The owner's edited letter for this job.")
+    await page.evaluate("window.clicked = []")
+
+    with pytest.raises(TakenOverInBrowser):
+        await internshala.submit_application(page)
+
+    assert await page.evaluate("window.clicked") == []
+    assert await page.evaluate("window.submits") == 0
+
+
 async def test_the_application_is_confirmed_by_reloading_the_job_page(page: Page) -> None:
     site = await serve(
         page,
@@ -509,6 +536,17 @@ async def test_the_application_is_confirmed_by_reloading_the_job_page(page: Page
     assert await internshala.confirm_applied(page)
     assert site.requests.count(("POST", SUBMIT_PATH)) == 1
     assert site.requests[-1] == ("GET", INTERNSHIP)
+
+
+async def test_confirmed_when_the_applied_control_is_drawn_after_the_page_loads(
+    page: Page,
+) -> None:
+    site = await serve(page, {INTERNSHIP: "internship_easy.html"})
+    internshala = portal()
+    await internshala.get_job(page, card())
+    site.routes[INTERNSHIP] = "internship_applied_late.html"
+
+    assert await internshala.confirm_applied(page)
 
 
 async def test_not_confirmed_while_the_job_page_still_offers_easy_apply(page: Page) -> None:

@@ -514,6 +514,7 @@ class InternshalaPortal:
         if not await _form_open(page):
             await self._guard(page)
             raise PageLayoutChanged("the application form is not open")
+        await self._ensure_form_untouched(page)
         fields = self._fields(page)
         for index in range(await fields.count()):
             if index in self._handled:
@@ -606,6 +607,8 @@ class InternshalaPortal:
             raise UnsupportedQuestion("the chosen option asks for more details")
         self._handled.add(self._current)
         self._current = None
+        # The form as the bot left it: anything the owner changes from here on is a takeover.
+        self._state_at_read = await self._form_state(page)
         await self._pause(0.8, 2.0)
         await self._guard(page)
 
@@ -614,8 +617,11 @@ class InternshalaPortal:
         raise UnsupportedQuestion("the bot uploads no files to Internshala")
 
     async def _ensure_form_untouched(self, page: Page) -> None:
-        """Raise TakenOverInBrowser when the form changed since the question was read: the owner
-        is filling it in in the browser, so the bot enters nothing."""
+        """Raise TakenOverInBrowser when the form differs from the bot's last snapshot of it (taken
+        when a question was read or an answer entered): the owner is filling it in in the browser,
+        so the bot enters and sends nothing. No snapshot yet means nothing to compare."""
+        if self._state_at_read is None:
+            return
         if await self._form_state(page) != self._state_at_read:
             await self._guard(page)
             raise TakenOverInBrowser("the owner changed the form in the browser")
@@ -687,6 +693,7 @@ class InternshalaPortal:
             await self._guard(page)
             raise PageLayoutChanged("the form's Submit button was not found")
         await self._pause(1.0, 2.5)
+        await self._ensure_form_untouched(page)
         try:
             await submit.click(timeout=self._timeout_ms)
         except PlaywrightTimeoutError:
@@ -702,7 +709,14 @@ class InternshalaPortal:
         if self._job_url is None:
             raise PageLayoutChanged("no job page was opened before confirming")
         await self._goto(page, self._job_url)
-        return await page.locator(ALREADY_APPLIED).count() > 0
+        # The control may be drawn by script after the page loads.
+        try:
+            await page.locator(ALREADY_APPLIED).first.wait_for(
+                state="attached", timeout=self._timeout_ms
+            )
+        except PlaywrightTimeoutError:
+            return False
+        return True
 
     async def abandon_apply(self, page: Page) -> None:
         """Leave the page so the open form is never submitted."""
