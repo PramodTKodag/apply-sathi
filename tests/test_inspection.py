@@ -135,9 +135,6 @@ async def test_inspect_reports_off_site_without_counts_or_snapshot(
 INTERNSHALA = "https://internshala.com"
 INTERNSHALA_LISTING = "/internships/data-analytics-internship-in-mumbai/"
 INTERNSHALA_JOB = "/internship/detail/data-analytics-internship-in-mumbai-at-example-labs1800000001"
-INTERNSHALA_UNPAID_JOB = (
-    "/internship/detail/business-analytics-internship-in-mumbai-at-sample-traders1800000002"
-)
 INTERNSHALA_SUBMIT = (
     "/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001"
 )
