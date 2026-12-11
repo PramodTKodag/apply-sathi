@@ -5,11 +5,15 @@ import logging
 import random
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 from urllib.parse import urljoin, urlparse, urlunparse
 
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Locator, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from apply_sathi.portals.base import (
+    ApplyStartOutcome,
     ApplyType,
     BlockKind,
     JobCard,
@@ -17,6 +21,12 @@ from apply_sathi.portals.base import (
     OffSiteNavigation,
     PageLayoutChanged,
     PortalBlocked,
+    Question,
+    QuestionKind,
+    TakenOverInBrowser,
+    UnsupportedQuestion,
+    decode_choices,
+    options_are_distinct,
 )
 from apply_sathi.salary import SalaryRange
 
@@ -102,6 +112,50 @@ JOB_SELECTORS = {
     "job type label (only some jobs)": JOB_TYPE_LABEL,
 }
 
+# Apply form, loaded into the easy-apply modal by AJAX
+FORM = "#easy_apply_modal #application-form"
+COVER_LETTER_HOLDER = "#cover_letter_holder"
+AVAILABILITY = "#confirm_availability_container"
+EMPLOYER_QUESTION = ".form-group.additional_question"
+# The parts of the form that ask something, in page order.
+FIELD = f"{COVER_LETTER_HOLDER}, {AVAILABILITY}, {EMPLOYER_QUESTION}"
+COVER_LETTER_EDITOR = ".ql-editor"
+COVER_LETTER_MAX_CHARS = 2048
+# Unverified: the cover letter's question text.
+COVER_LETTER_LABEL = 'label[for="cover_letter"]'
+AVAILABILITY_OPTION = 'input[name="confirm_availability"]'
+# Unverified: the availability question text.
+AVAILABILITY_LABEL = f"{AVAILABILITY} > label"
+# Unverified: an employer question's text.
+QUESTION_LABEL = ".assessment_question label"
+RADIO_INPUT = 'input[type="radio"]'
+CHECKBOX_INPUT = 'input[type="checkbox"]'
+TEXT_ANSWER = "textarea"
+# Employer-question inputs the bot cannot fill in: dropdowns, dates, files, one-line inputs.
+UNSUPPORTED_INPUT = 'select, input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"])'
+# A further input a choice opened (a reason, a date, a notice period).
+FURTHER_INPUT = (
+    "textarea:visible, select:visible, "
+    'input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]):visible'
+)
+SUBMIT_BUTTON = f"{FORM} #submit"
+# What the owner can change in the form. The hidden cover_letter textarea only mirrors the editor.
+FORM_STATE_INPUTS = (
+    'input:not([type="hidden"]):not([type="submit"]):not([type="button"]), '
+    'textarea:not([name="cover_letter"]), select, .ql-editor'
+)
+
+APPLY_FORM_SELECTORS = {
+    "apply form": FORM,
+    "cover letter editor (only some forms)": f"{FORM} {COVER_LETTER_HOLDER} {COVER_LETTER_EDITOR}",
+    "cover letter label (only some forms)": f"{FORM} {COVER_LETTER_LABEL}",
+    "availability options (only job forms)": f"{FORM} {AVAILABILITY_OPTION}",
+    "availability question (only job forms)": f"{FORM} {AVAILABILITY_LABEL}",
+    "employer question (only some forms)": f"{FORM} {EMPLOYER_QUESTION}",
+    "employer question text (only some forms)": f"{FORM} {QUESTION_LABEL}",
+    "submit button": SUBMIT_BUTTON,
+}
+
 _UNSAFE_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
 _PAGE_SUFFIX = re.compile(r"/page-\d+/?$")
 # Unverified: no limit notice was seen; these are the phrases such a notice would use.
@@ -128,6 +182,25 @@ _CARDS_BEFORE_BANNER = """([card, banner]) => {
         cards += 1;
     }
     return [cards, false];
+}"""
+_POLL_MS = 50
+# How often the bot checks the page while the owner works in the browser.
+_TAKEOVER_POLL_MS = 1_000
+# Each input's label text, so an option's index always matches its input.
+_LABEL_TEXTS = """(inputs) => inputs.map(
+    (input) => [...input.labels].map((label) => label.innerText).join(" ")
+)"""
+_FIRST_LABEL = "(input) => input.labels[0] ?? null"
+_MATCHES = "(element, selector) => element.matches(selector)"
+# What the owner could have changed in the open form, or null when no form is shown.
+_FORM_STATE = """([formSelector, inputSelector]) => {
+    const form = document.querySelector(formSelector);
+    if (!form || !form.checkVisibility()) return null;
+    return [...form.querySelectorAll(inputSelector)].map((element) =>
+        element.isContentEditable ? element.innerText
+            : element.type === "radio" || element.type === "checkbox" ? String(element.checked)
+            : element.value
+    );
 }"""
 
 
@@ -209,11 +282,31 @@ async def _text(locator: Locator) -> str:
     return " ".join((await locator.first.inner_text()).split())
 
 
+def _same_text(left: str, right: str) -> bool:
+    return left.split() == right.split()
+
+
+async def _form_open(page: Page) -> bool:
+    return await page.locator(FORM).first.is_visible()
+
+
+async def _form_closed(page: Page) -> bool:
+    return not await _form_open(page)
+
+
+def _choice_inputs(field: Locator, question: Question) -> Locator:
+    multi = question.kind is QuestionKind.MULTI_CHOICE
+    return field.locator(CHECKBOX_INPUT if multi else RADIO_INPUT)
+
+
 class InternshalaPortal:
     name = "internshala"
     login_url = LOGIN_URL
     search_selectors = SEARCH_SELECTORS
     job_selectors = JOB_SELECTORS
+    # Opening the form sends nothing; only its Submit button does.
+    can_inspect_apply_form = True
+    apply_form_selectors = APPLY_FORM_SELECTORS
 
     def __init__(
         self,
@@ -226,6 +319,11 @@ class InternshalaPortal:
         self._timeout_ms = wait_timeout_ms
         # The job page last opened: confirm_applied reloads it.
         self._job_url: str | None = None
+        # Positions (among the form's fields) of the fields the bot has filled in.
+        self._handled: set[int] = set()
+        # The field read last, and the form as it was then: the takeover baseline.
+        self._current: int | None = None
+        self._state_at_read: list[str] | None = None
 
     def search_url(self, url: str, salary: SalaryRange) -> str:
         """The link as configured: the pay floors are applied by the filters, not the search."""
@@ -386,3 +484,226 @@ class InternshalaPortal:
         if await page.locator(OTHER_APPLY_CONTROL).count():
             return ApplyType.EXTERNAL
         return ApplyType.UNAVAILABLE
+
+    async def start_apply(self, page: Page) -> ApplyStartOutcome:
+        await self._guard(page)
+        button = page.locator(EASY_APPLY_BUTTON).filter(visible=True)
+        if await button.count() == 0:
+            raise PageLayoutChanged("easy apply button not found")
+        self._handled = set()
+        self._current = None
+        self._state_at_read = None
+        await self._pause(1.0, 2.5)
+        await button.first.click(timeout=self._timeout_ms)
+        try:
+            await page.locator(FORM).first.wait_for(state="visible", timeout=self._timeout_ms)
+        except PlaywrightTimeoutError:
+            await self._guard(page)
+            raise PageLayoutChanged("the application form did not open") from None
+        await self._guard(page)
+        return ApplyStartOutcome.QUESTIONS
+
+    def _fields(self, page: Page) -> Locator:
+        return page.locator(FORM).first.locator(FIELD).filter(visible=True)
+
+    async def _form_state(self, page: Page) -> list[str] | None:
+        return await page.evaluate(_FORM_STATE, [FORM, FORM_STATE_INPUTS])
+
+    async def read_question(self, page: Page) -> Question | None:
+        """The first field the bot has not filled in yet, in page order; None when none is left."""
+        if not await _form_open(page):
+            await self._guard(page)
+            raise PageLayoutChanged("the application form is not open")
+        fields = self._fields(page)
+        for index in range(await fields.count()):
+            if index in self._handled:
+                continue
+            question = await self._question_at(page, fields.nth(index))
+            self._current = index
+            self._state_at_read = await self._form_state(page)
+            return question
+        return None
+
+    async def _question_at(self, page: Page, field: Locator) -> Question:
+        form = page.locator(FORM).first
+        if await field.evaluate(_MATCHES, COVER_LETTER_HOLDER):
+            text = await _text(form.locator(COVER_LETTER_LABEL))
+            if not text:
+                raise PageLayoutChanged("the cover letter has no question text")
+            return Question(
+                text, QuestionKind.TEXT, max_length=COVER_LETTER_MAX_CHARS, tailored=True
+            )
+        if await field.evaluate(_MATCHES, AVAILABILITY):
+            label = form.locator(AVAILABILITY_LABEL)
+            return await self._choice_question(page, label, field.locator(AVAILABILITY_OPTION))
+        return await self._employer_question(page, field)
+
+    async def _employer_question(self, page: Page, field: Locator) -> Question:
+        radios = field.locator(RADIO_INPUT)
+        boxes = field.locator(CHECKBOX_INPUT)
+        text_answers = field.locator(TEXT_ANSWER)
+        kinds = [await radios.count() > 0, await boxes.count() > 0, await text_answers.count() > 0]
+        if await field.locator(UNSUPPORTED_INPUT).count() or kinds.count(True) != 1:
+            await self._guard(page)
+            raise UnsupportedQuestion("an employer question has an input the bot cannot fill in")
+        label = field.locator(QUESTION_LABEL)
+        if kinds[0]:
+            return await self._choice_question(page, label, radios)
+        if kinds[1]:
+            return await self._choice_question(page, label, boxes, multi=True)
+        text = await _text(label)
+        if not text:
+            raise PageLayoutChanged("an employer question has no question text")
+        max_length = await text_answers.first.get_attribute("maxlength")
+        return Question(
+            text,
+            QuestionKind.TEXT,
+            max_length=int(max_length) if max_length and max_length.isdigit() else None,
+        )
+
+    async def _choice_question(
+        self, page: Page, label: Locator, inputs: Locator, *, multi: bool = False
+    ) -> Question:
+        text = await _text(label)
+        if not text:
+            raise PageLayoutChanged("a choice question has no question text")
+        labels = await inputs.evaluate_all(_LABEL_TEXTS)
+        options = tuple(" ".join(label.split()) for label in labels)
+        if not all(options) or not options_are_distinct(options):
+            await self._guard(page)
+            raise UnsupportedQuestion("the options are not all labelled and distinct")
+        kind = QuestionKind.MULTI_CHOICE if multi else QuestionKind.SINGLE_CHOICE
+        return Question(text, kind, options=options)
+
+    async def answer_question(self, page: Page, question: Question, answer: str) -> None:
+        if self._current is None:
+            raise PageLayoutChanged("no question was read before answering")
+        await self._pause(0.8, 2.0)
+        await self._ensure_form_untouched(page)
+        picks = decode_choices(answer) if question.kind is QuestionKind.MULTI_CHOICE else (answer,)
+        is_choice = question.kind in (QuestionKind.SINGLE_CHOICE, QuestionKind.MULTI_CHOICE)
+        if is_choice and not set(picks) <= set(question.options):
+            raise ValueError("answer is not one of the offered options")
+        field = self._fields(page).nth(self._current)
+        entered = True
+        try:
+            if is_choice:
+                await self._choose(field, question, frozenset(picks))
+            else:
+                await self._type_text(field, answer)
+        except PlaywrightError:
+            # Playwright call logs can echo the typed value, so nothing from the error is kept
+            # and the raise below happens outside this handler (no chained cause or context).
+            entered = False
+        if not entered:
+            await self._guard(page)
+            raise PageLayoutChanged("the form no longer matches the expected layout")
+        if not await self._shows_answer(field, question, frozenset(picks), answer):
+            await self._guard(page)
+            raise PageLayoutChanged("the form does not show the answer that was entered")
+        if is_choice and await field.locator(FURTHER_INPUT).count():
+            await self._guard(page)
+            raise UnsupportedQuestion("the chosen option asks for more details")
+        self._handled.add(self._current)
+        self._current = None
+        await self._pause(0.8, 2.0)
+        await self._guard(page)
+
+    async def upload_file(self, page: Page, question: Question, path: Path) -> None:
+        """Never used: the bot asks no file question, and Internshala sends the profile resume."""
+        raise UnsupportedQuestion("the bot uploads no files to Internshala")
+
+    async def _ensure_form_untouched(self, page: Page) -> None:
+        """Raise TakenOverInBrowser when the form changed since the question was read: the owner
+        is filling it in in the browser, so the bot enters nothing."""
+        if await self._form_state(page) != self._state_at_read:
+            await self._guard(page)
+            raise TakenOverInBrowser("the owner changed the form in the browser")
+
+    async def _choose(self, field: Locator, question: Question, picks: frozenset[str]) -> None:
+        """Make exactly `picks` the selected options."""
+        for index, option in enumerate(question.options):
+            choice = _choice_inputs(field, question).nth(index)
+            if await choice.is_checked() != (option in picks):
+                await self._click_choice(choice)
+
+    async def _click_choice(self, choice: Locator) -> None:
+        """Click an option like a person would: on its label when that is visible."""
+        label = (await choice.evaluate_handle(_FIRST_LABEL, timeout=self._timeout_ms)).as_element()
+        target = label if label is not None and await label.is_visible() else choice
+        await target.click(timeout=self._timeout_ms)
+
+    async def _type_text(self, field: Locator, answer: str) -> None:
+        box = field.locator(f"{COVER_LETTER_EDITOR}, {TEXT_ANSWER}").first
+        await box.fill(answer, timeout=self._timeout_ms)
+
+    async def _shows_answer(
+        self, field: Locator, question: Question, picks: frozenset[str], answer: str
+    ) -> bool:
+        """Read the field back: True when it holds exactly the answer entered."""
+        if question.kind is QuestionKind.TEXT:
+            editor = field.locator(COVER_LETTER_EDITOR)
+            if await editor.count():
+                return _same_text(await editor.first.inner_text(), answer)
+            return await field.locator(TEXT_ANSWER).first.input_value() == answer
+        inputs = _choice_inputs(field, question)
+        checked = [await inputs.nth(i).is_checked() for i in range(len(question.options))]
+        return checked == [option in picks for option in question.options]
+
+    async def _wait_until(self, page: Page, condition: Callable[[], Awaitable[bool]]) -> bool:
+        """Poll `condition` until it holds (True) or the wait timeout passes (False)."""
+        deadline = asyncio.get_running_loop().time() + self._timeout_ms / 1000
+        while not await condition():
+            if asyncio.get_running_loop().time() >= deadline:
+                return False
+            await page.wait_for_timeout(_POLL_MS)
+        return True
+
+    async def watch_for_takeover(self, page: Page) -> None:
+        """Return once the form differs from when the last question was read: the owner typed,
+        picked or submitted in the browser. Runs until cancelled."""
+        while await self._form_state(page) == self._state_at_read:
+            await page.wait_for_timeout(_TAKEOVER_POLL_MS)
+        await self._guard(page)
+
+    async def wait_for_takeover_result(self, page: Page, timeout_seconds: float) -> bool:
+        """After a takeover, wait without touching the form until it closes; True once the job
+        page then shows the application. False after `timeout_seconds` with the form open."""
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
+        while await _form_open(page):
+            if asyncio.get_running_loop().time() >= deadline:
+                await self._guard(page)
+                return False
+            await page.wait_for_timeout(_TAKEOVER_POLL_MS)
+        return await self.confirm_applied(page)
+
+    async def submit_application(self, page: Page) -> None:
+        """Click the form's Submit once, then wait for the form to close as Internshala sends it.
+
+        Nothing else is clicked: the "similar jobs" overlay that follows is left alone.
+        """
+        submit = page.locator(SUBMIT_BUTTON)
+        if await submit.count() != 1:
+            await self._guard(page)
+            raise PageLayoutChanged("the form's Submit button was not found")
+        await self._pause(1.0, 2.5)
+        try:
+            await submit.click(timeout=self._timeout_ms)
+        except PlaywrightTimeoutError:
+            await self._guard(page)
+            raise PageLayoutChanged("something covers the form's Submit button") from None
+        if not await self._wait_until(page, lambda: _form_closed(page)):
+            await self._guard(page)
+            raise PageLayoutChanged("the form stayed open after Submit")
+        await self._guard(page)
+
+    async def confirm_applied(self, page: Page) -> bool:
+        """Reload the job page: it shows the disabled "Already applied" control once sent."""
+        if self._job_url is None:
+            raise PageLayoutChanged("no job page was opened before confirming")
+        await self._goto(page, self._job_url)
+        return await page.locator(ALREADY_APPLIED).count() > 0
+
+    async def abandon_apply(self, page: Page) -> None:
+        """Leave the page so the open form is never submitted."""
+        await page.goto("about:blank")

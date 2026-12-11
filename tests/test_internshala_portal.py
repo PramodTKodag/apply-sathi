@@ -7,12 +7,18 @@ import pytest
 from playwright.async_api import Page, Route, async_playwright
 
 from apply_sathi.portals.base import (
+    ApplyStartOutcome,
     ApplyType,
     BlockKind,
     JobCard,
     OffSiteNavigation,
     PageLayoutChanged,
     PortalBlocked,
+    Question,
+    QuestionKind,
+    TakenOverInBrowser,
+    UnsupportedQuestion,
+    encode_choices,
 )
 from apply_sathi.portals.internshala import InternshalaPortal
 
@@ -21,6 +27,12 @@ BASE = "https://internshala.com"
 LISTING = "/internships/data-analytics-internship-in-mumbai/"
 INTERNSHIP = "/internship/detail/data-analytics-internship-in-mumbai-at-example-labs1800000001"
 JOB = "/job/detail/fresher-data-analyst-job-in-mumbai-at-example-labs1800000101"
+FORM_PATH = "/fixture-form"
+SUBMIT_PATH = "/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001"
+COVER_LETTER = Question(
+    "Why should you be hired for this role?", QuestionKind.TEXT, max_length=2048, tailored=True
+)
+LETTER = "I clean data in Excel and SQL every week.\nI would enjoy building your sales reports."
 
 
 async def no_sleep(_seconds: float) -> None:
@@ -325,3 +337,252 @@ async def test_logged_out_when_the_dashboard_sends_to_the_login_page(page: Page)
 
     assert not await portal().is_logged_in(page)
     assert ("POST", "/login/student") not in site.requests
+
+
+# ---- the apply form ----------------------------------------------------------------------------
+
+
+async def open_form(page: Page, form: str, job_path: str = INTERNSHIP) -> InternshalaPortal:
+    """Serve the easy-apply job page with `form` as its form, open the job and start applying."""
+    await serve(
+        page,
+        {
+            job_path: "internship_easy.html",
+            FORM_PATH: form,
+            SUBMIT_PATH: "submit_response.json",
+        },
+    )
+    internshala = portal()
+    await internshala.get_job(page, card(job_path))
+    assert await internshala.start_apply(page) is ApplyStartOutcome.QUESTIONS
+    return internshala
+
+
+async def test_the_cover_letter_is_a_tailored_text_question(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+
+    assert await internshala.read_question(page) == COVER_LETTER
+
+
+async def test_questions_come_in_page_order_until_none_is_left(page: Page) -> None:
+    internshala = await open_form(page, "form_questions.html")
+    expected = [
+        COVER_LETTER,
+        Question("Which tools have you used to clean data?", QuestionKind.TEXT, max_length=500),
+        Question(
+            "Can you work from our Mumbai office?",
+            QuestionKind.SINGLE_CHOICE,
+            options=("Yes", "No"),
+        ),
+        Question(
+            "Which of these have you used?",
+            QuestionKind.MULTI_CHOICE,
+            options=("Excel", "SQL", "Power BI"),
+        ),
+    ]
+    answers = [LETTER, "Excel and SQL", "Yes", encode_choices(["Excel", "SQL"])]
+
+    for question, answer in zip(expected, answers, strict=True):
+        assert await internshala.read_question(page) == question
+        await internshala.answer_question(page, question, answer)
+
+    assert await internshala.read_question(page) is None
+    form = page.locator("#application-form")
+    assert " ".join((await form.locator(".ql-editor").inner_text()).split()) == " ".join(
+        LETTER.split()
+    )
+    assert await form.locator("#question_1").input_value() == "Excel and SQL"
+    assert await form.locator("#question_2_yes").is_checked()
+    checked = [await form.locator(f"#question_3_{name}").is_checked() for name in ("excel", "sql")]
+    assert checked == [True, True]
+    assert not await form.locator("#question_3_power_bi").is_checked()
+
+
+async def test_the_availability_choice_follows_the_cover_letter(page: Page) -> None:
+    internshala = await open_form(page, "form_availability_cover_letter.html", job_path=JOB)
+    availability = Question(
+        "Confirm your availability",
+        QuestionKind.SINGLE_CHOICE,
+        options=(
+            "Yes, I am available to join immediately",
+            "No (Please specify your availability)",
+        ),
+    )
+
+    assert await internshala.read_question(page) == COVER_LETTER
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    assert await internshala.read_question(page) == availability
+    await internshala.answer_question(page, availability, availability.options[0])
+
+    assert await internshala.read_question(page) is None
+    assert await page.locator("#radio1").is_checked()
+
+
+async def test_an_availability_choice_that_asks_for_more_is_unsupported(page: Page) -> None:
+    internshala = await open_form(page, "form_availability_cover_letter.html", job_path=JOB)
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    availability = await internshala.read_question(page)
+    assert availability is not None
+
+    with pytest.raises(UnsupportedQuestion, match="asks for more details"):
+        await internshala.answer_question(page, availability, availability.options[1])
+
+
+async def test_an_employer_question_with_a_dropdown_is_unsupported(page: Page) -> None:
+    internshala = await open_form(page, "form_select_question.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+
+    with pytest.raises(UnsupportedQuestion, match="cannot fill in"):
+        await internshala.read_question(page)
+
+
+async def test_owner_typing_in_the_form_is_a_takeover_with_nothing_entered(page: Page) -> None:
+    internshala = await open_form(page, "form_questions.html")
+    await internshala.read_question(page)
+    await page.locator("#question_1").fill("The owner's own words")
+
+    with pytest.raises(TakenOverInBrowser):
+        await internshala.answer_question(page, COVER_LETTER, LETTER)
+    assert (await page.locator(".ql-editor").inner_text()).strip() == ""
+
+
+async def test_the_takeover_watch_returns_once_the_owner_changes_the_form(page: Page) -> None:
+    internshala = await open_form(page, "form_questions.html")
+    await internshala.read_question(page)
+    await page.locator("#question_2_no").check()
+
+    await internshala.watch_for_takeover(page)
+
+
+async def test_a_choice_that_does_not_stick_is_a_layout_change(page: Page) -> None:
+    internshala = await open_form(page, "form_questions.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await internshala.read_question(page)
+    await internshala.answer_question(
+        page, Question("Which tools have you used to clean data?", QuestionKind.TEXT), "Excel"
+    )
+    office = await internshala.read_question(page)
+    assert office is not None
+    await page.evaluate(
+        "document.querySelector('#question_2_yes').addEventListener("
+        "'click', (event) => event.preventDefault())"
+    )
+
+    with pytest.raises(PageLayoutChanged, match="does not show the answer"):
+        await internshala.answer_question(page, office, "Yes")
+
+
+async def test_submit_clicks_only_submit_and_never_the_similar_jobs_overlay(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await page.evaluate("window.clicked = []")
+
+    await internshala.submit_application(page)
+
+    assert await page.evaluate("window.clicked") == ["submit"]
+    assert await page.evaluate("window.submits") == 1
+    assert await page.locator("#similar_jobs_modal").is_visible()
+    assert await page.evaluate("window.similarClicked") is None
+
+
+async def test_the_application_is_confirmed_by_reloading_the_job_page(page: Page) -> None:
+    site = await serve(
+        page,
+        {
+            INTERNSHIP: "internship_easy.html",
+            FORM_PATH: "form_cover_letter.html",
+            SUBMIT_PATH: "submit_response.json",
+        },
+    )
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await internshala.start_apply(page)
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await internshala.submit_application(page)
+    site.routes[INTERNSHIP] = "internship_already_applied.html"
+
+    assert await internshala.confirm_applied(page)
+    assert site.requests.count(("POST", SUBMIT_PATH)) == 1
+    assert site.requests[-1] == ("GET", INTERNSHIP)
+
+
+async def test_not_confirmed_while_the_job_page_still_offers_easy_apply(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+
+    assert not await internshala.confirm_applied(page)
+
+
+async def test_a_form_that_stays_open_after_submit_is_a_layout_change(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await page.evaluate(
+        "document.querySelector('#application-form').addEventListener("
+        "'submit', (event) => { event.preventDefault(); event.stopPropagation(); })"
+    )
+
+    with pytest.raises(PageLayoutChanged, match="stayed open after Submit"):
+        await internshala.submit_application(page)
+
+
+async def test_abandoning_leaves_the_form_unsent(page: Page) -> None:
+    site = await serve(
+        page,
+        {
+            INTERNSHIP: "internship_easy.html",
+            FORM_PATH: "form_cover_letter.html",
+            SUBMIT_PATH: "submit_response.json",
+        },
+    )
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await internshala.start_apply(page)
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+
+    await internshala.abandon_apply(page)
+
+    assert page.url == "about:blank"
+    assert ("POST", SUBMIT_PATH) not in site.requests
+
+
+async def test_the_owner_submitting_after_a_takeover_is_confirmed(page: Page) -> None:
+    site = await serve(
+        page,
+        {
+            INTERNSHIP: "internship_easy.html",
+            FORM_PATH: "form_cover_letter.html",
+            SUBMIT_PATH: "submit_response.json",
+        },
+    )
+    internshala = portal()
+    await internshala.get_job(page, card())
+    await internshala.start_apply(page)
+    await internshala.read_question(page)
+    await page.locator(".ql-editor").fill("The owner's own letter for this job.")
+    await page.locator("#submit").click()
+    await page.locator("#similar_jobs_modal").wait_for()
+    site.routes[INTERNSHIP] = "internship_already_applied.html"
+
+    assert await internshala.wait_for_takeover_result(page, timeout_seconds=5)
+
+
+async def test_a_takeover_with_the_form_still_open_times_out(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+
+    assert not await internshala.wait_for_takeover_result(page, timeout_seconds=0)
+
+
+async def test_the_resume_upload_is_never_touched(page: Page) -> None:
+    internshala = await open_form(page, "form_cover_letter.html")
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    await internshala.submit_application(page)
+
+    assert "custom_resume" not in await page.evaluate("window.clicked")
+    with pytest.raises(UnsupportedQuestion):
+        await internshala.upload_file(page, COVER_LETTER, Path("resume.pdf"))
