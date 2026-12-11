@@ -853,6 +853,9 @@ def validate_claude_answer(
         return "low confidence"
     if any(key not in disclosable for key in answer.fact_keys):
         return "cites unknown or undisclosable facts"
+    if question.tailored and SENSITIVE_FACT_KEYS.intersection(answer.fact_keys):
+        # Telegram hides a pay figure in a suggestion, so the owner could not read what they send.
+        return "a job-specific answer cites a pay fact"
     if _leaks_never_disclosed(text, profile):
         return "contains a never-disclose value"
     if question.kind is QuestionKind.SINGLE_CHOICE:

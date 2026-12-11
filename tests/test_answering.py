@@ -1104,6 +1104,32 @@ async def test_an_ordinary_question_gets_no_job_context() -> None:
     assert request.max_output_tokens == ANSWER_OUTPUT_TOKENS
 
 
+@pytest.mark.parametrize(
+    ("letter", "key"),
+    [
+        ("I build Python APIs and expect 26 LPA.", "expected_ctc_lpa"),
+        ("I build Python APIs and expect 24 to 30 LPA.", "expected_ctc_range_lpa"),
+    ],
+)
+def test_a_tailored_answer_citing_a_pay_fact_is_rejected(letter: str, key: str) -> None:
+    answer = claude(letter, [key, "skill_years.python"])
+
+    problem = validate_claude_answer(answer, COVER_LETTER, make_profile())
+
+    assert problem == "a job-specific answer cites a pay fact"
+    assert validate_claude_answer(answer, text_q("Tell us about yourself"), make_profile()) is None
+
+
+async def test_a_tailored_answer_citing_a_pay_fact_goes_to_the_owner_without_a_suggestion() -> None:
+    backend = ScriptedBackend(
+        claude("I build Python APIs and expect 26 LPA.", ["expected_ctc_lpa", "skill_years.python"])
+    )
+    human = FakeHuman(None)
+    answer = await resolver(Store.in_memory(), backend, human).resolve(job_record(), COVER_LETTER)
+    assert answer is None
+    assert human.asked == [(COVER_LETTER, None)]
+
+
 async def test_a_tailored_answer_still_passes_the_fact_checks() -> None:
     backend = ScriptedBackend(claude("Call me on +91 9876543210.", ["skill_years.python"]))
     human = FakeHuman(None)
