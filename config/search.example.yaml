@@ -6,6 +6,16 @@ portals:
     search_urls: []
     daily_apply_cap: 15              # per-portal cap, inside limits.daily_apply_cap
     max_result_pages_per_search: 3
+  internshala:
+    enabled: false
+    # Paste Internshala listing links with your filters applied, like
+    # https://internshala.com/internships/data-analytics-internship-in-mumbai/
+    # Each link must be on internshala.com, sit under /internships/, /jobs/ or /fresher-jobs/
+    # and have no ?… part: Internshala puts filters in the path (/stipend-10000/).
+    # A Mumbai link also lists Navi Mumbai and Thane; work from home needs its own link.
+    search_urls: []
+    daily_apply_cap: 10
+    max_result_pages_per_search: 2
 
 role_tracks:                         # lower priority number = preferred
   - name: Senior backend engineer
