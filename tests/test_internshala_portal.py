@@ -418,6 +418,31 @@ async def test_the_availability_choice_follows_the_cover_letter(page: Page) -> N
     assert await page.locator("#radio1").is_checked()
 
 
+async def test_an_unrelated_radio_in_the_availability_field_never_shifts_the_choice(
+    page: Page,
+) -> None:
+    internshala = await open_form(page, "form_availability_cover_letter.html", job_path=JOB)
+    await page.evaluate(
+        """() => {
+            const question = document.querySelector("#confirm_availability_container > label");
+            question.insertAdjacentHTML(
+                "afterend", '<input type="radio" id="newsletter" name="newsletter" value="yes">'
+            );
+            document.querySelector("#radio1").checked = false;
+        }"""
+    )
+    await internshala.read_question(page)
+    await internshala.answer_question(page, COVER_LETTER, LETTER)
+    availability = await internshala.read_question(page)
+    assert availability is not None
+
+    await internshala.answer_question(page, availability, availability.options[0])
+
+    assert await page.locator("#radio1").is_checked()
+    assert not await page.locator("#newsletter").is_checked()
+    assert await internshala.read_question(page) is None
+
+
 async def test_an_availability_choice_that_asks_for_more_is_unsupported(page: Page) -> None:
     internshala = await open_form(page, "form_availability_cover_letter.html", job_path=JOB)
     await internshala.read_question(page)

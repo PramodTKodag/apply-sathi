@@ -294,7 +294,11 @@ async def _form_closed(page: Page) -> bool:
     return not await _form_open(page)
 
 
-def _choice_inputs(field: Locator, question: Question) -> Locator:
+async def _choice_inputs(field: Locator, question: Question) -> Locator:
+    """The field's option inputs, by the selector its options were read with, so an unrelated
+    input in the field can never shift which option is chosen or read back."""
+    if await field.evaluate(_MATCHES, AVAILABILITY):
+        return field.locator(AVAILABILITY_OPTION)
     multi = question.kind is QuestionKind.MULTI_CHOICE
     return field.locator(CHECKBOX_INPUT if multi else RADIO_INPUT)
 
@@ -628,8 +632,9 @@ class InternshalaPortal:
 
     async def _choose(self, field: Locator, question: Question, picks: frozenset[str]) -> None:
         """Make exactly `picks` the selected options."""
+        inputs = await _choice_inputs(field, question)
         for index, option in enumerate(question.options):
-            choice = _choice_inputs(field, question).nth(index)
+            choice = inputs.nth(index)
             if await choice.is_checked() != (option in picks):
                 await self._click_choice(choice)
 
@@ -652,7 +657,7 @@ class InternshalaPortal:
             if await editor.count():
                 return _same_text(await editor.first.inner_text(), answer)
             return await field.locator(TEXT_ANSWER).first.input_value() == answer
-        inputs = _choice_inputs(field, question)
+        inputs = await _choice_inputs(field, question)
         checked = [await inputs.nth(i).is_checked() for i in range(len(question.options))]
         return checked == [option in picks for option in question.options]
 
