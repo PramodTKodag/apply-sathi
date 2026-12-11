@@ -10,7 +10,7 @@ import pytest
 from apply_sathi import profile_commands
 from apply_sathi.config import AppConfig, load_config
 from apply_sathi.keychain import SecretName, SecretStore
-from apply_sathi.launch_agent import plist_path
+from apply_sathi.launch_agent import ServiceDisabledError, plist_path
 from apply_sathi.profile_commands import (
     profile_create,
     profile_list,
@@ -287,6 +287,35 @@ def test_use_says_how_to_recover_when_the_service_cannot_be_restarted(
     err = capsys.readouterr().err
     assert "active profile is now beta, but its service is not running" in err
     assert "apply-sathi install-service" in err
+
+
+def test_use_keeps_the_old_agent_and_says_how_to_turn_on_a_disabled_service(
+    two_ready_profiles: MemoryKeyring,
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plist = plist_path(repo_root / "home")
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"old")
+
+    def disabled_install(data: bytes, path: Path) -> None:
+        raise ServiceDisabledError("turn it back on with `launchctl enable gui/501/x`")
+
+    monkeypatch.setattr(profile_commands, "install", disabled_install)
+
+    code = profile_use(
+        repo_root,
+        "beta",
+        ask=lambda prompt: "y",
+        secrets_factory=lambda pid: SecretStore(pid, two_ready_profiles),
+    )
+
+    assert code == 1
+    assert plist.read_bytes() == b"old"
+    err = capsys.readouterr().err
+    assert "launchctl enable gui/501/x" in err
+    assert "active profile is now beta, but its service is not running" in err
 
 
 def test_use_says_how_to_recover_when_the_log_folder_cannot_be_made(
