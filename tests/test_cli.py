@@ -17,7 +17,7 @@ from apply_sathi import __version__, cli, profile_commands
 from apply_sathi.browser import TargetClosedError
 from apply_sathi.config import AppConfig
 from apply_sathi.keychain import SecretName, SecretStore
-from apply_sathi.launch_agent import LABEL
+from apply_sathi.launch_agent import LABEL, ServiceDisabledError
 from apply_sathi.logging_setup import RedactingFilter
 from apply_sathi.portals.base import PageLayoutChanged, PortalBlocked
 from apply_sathi.run_lock import hold_run_lock
@@ -228,6 +228,27 @@ def test_install_service_reports_a_launchctl_failure(
 
     assert run_cli(repo_root, "install-service") == 1
     assert "exit 5" in capsys.readouterr().err
+
+
+def test_install_service_says_how_to_turn_on_a_disabled_service(
+    app_config: AppConfig,
+    keychain: SecretStore,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    repo_root: Path,
+) -> None:
+    fill_keychain(keychain)
+    link_telegram(app_config)
+
+    def disabled_install(plist: bytes, path: Path) -> None:
+        raise ServiceDisabledError("turn it back on with `launchctl enable gui/501/x`")
+
+    monkeypatch.setattr(profile_commands, "install", disabled_install)
+
+    assert run_cli(repo_root, "install-service") == 1
+    err = capsys.readouterr().err
+    assert "Could not install the service" in err
+    assert "launchctl enable gui/501/x" in err
 
 
 def test_install_service_takes_no_profile_flag(app_config: AppConfig, repo_root: Path) -> None:
@@ -569,27 +590,24 @@ def test_telegram_link_accepts_yes(
     assert run_cli(repo_root, "telegram", "link") == 0
 
 
-def test_failed_install_removes_the_plist_and_reports_without_a_traceback(
+def test_failed_install_reports_without_a_traceback(
     app_config: AppConfig,
     keychain: SecretStore,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     repo_root: Path,
 ) -> None:
+    """`install` removes a plist it half-wrote itself (see test_launch_agent)."""
     fill_keychain(keychain)
     link_telegram(app_config)
-    plist = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
-    def write_then_fail(content: bytes, path: Path) -> None:
-        path.parent.mkdir(parents=True)
-        path.write_bytes(content)
+    def disk_full(content: bytes, path: Path) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(profile_commands, "install", write_then_fail)
+    monkeypatch.setattr(profile_commands, "install", disk_full)
 
     assert run_cli(repo_root, "install-service") == 1
 
-    assert not plist.exists()
     err = capsys.readouterr().err
     assert "Could not install the service: disk full" in err
     assert "Traceback" not in err

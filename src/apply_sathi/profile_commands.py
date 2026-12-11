@@ -1,6 +1,5 @@
 """`apply-sathi profile ...`: create, list and switch profiles."""
 
-import contextlib
 import logging
 import os
 import subprocess
@@ -12,7 +11,7 @@ from pathlib import Path
 from apply_sathi.browser import ensure_private_dir
 from apply_sathi.config import AppConfig, ConfigError, load_config, run_readiness_problems
 from apply_sathi.keychain import SecretStore
-from apply_sathi.launch_agent import install, plist_path, render_plist
+from apply_sathi.launch_agent import ServiceDisabledError, install, plist_path, render_plist
 from apply_sathi.profiles import (
     ProfileError,
     create_profile,
@@ -161,9 +160,9 @@ def _write_and_start_service(repo_root: Path, config: AppConfig) -> int:
     )
     try:
         install(plist, path)
+    except ServiceDisabledError as exc:
+        return _service_install_failed(str(exc))
     except (subprocess.CalledProcessError, OSError) as exc:
-        with contextlib.suppress(OSError):
-            path.unlink(missing_ok=True)  # do not leave a half-installed agent behind
         reason = (
             f"launchctl failed (exit {exc.returncode})"
             if isinstance(exc, subprocess.CalledProcessError)
