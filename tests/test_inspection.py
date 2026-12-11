@@ -8,7 +8,9 @@ from playwright.async_api import Page, async_playwright
 
 from apply_sathi.inspection import count_selectors, inspect_portal, save_snapshot
 from apply_sathi.portals.base import JobPortal, OffSiteNavigation
+from apply_sathi.portals.internshala import InternshalaPortal
 from apply_sathi.portals.naukri import NaukriPortal
+from test_internshala_portal import serve as serve_internshala
 from test_naukri_portal import no_sleep, serve
 
 BASE = "https://www.naukri.com"
@@ -128,3 +130,103 @@ async def test_inspect_reports_off_site_without_counts_or_snapshot(
     lines = await inspect_portal(browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snap")
     assert lines == ["Search page failed: OffSiteNavigation: left Naukri for host evil.example.com"]
     assert not (tmp_path / "snap").exists()
+
+
+INTERNSHALA = "https://internshala.com"
+INTERNSHALA_LISTING = "/internships/data-analytics-internship-in-mumbai/"
+INTERNSHALA_JOB = "/internship/detail/data-analytics-internship-in-mumbai-at-example-labs1800000001"
+INTERNSHALA_SUBMIT = (
+    "/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001"
+)
+
+
+async def test_inspect_opens_the_apply_form_counts_it_and_leaves_without_submitting(
+    browser_page: Page, tmp_path: Path
+) -> None:
+    site = await serve_internshala(
+        browser_page,
+        {
+            INTERNSHALA_LISTING: "listing_page_1.html",
+            INTERNSHALA_JOB: "internship_easy.html",
+            "/fixture-form": "form_questions.html",
+            INTERNSHALA_SUBMIT: "submit_response.json",
+        },
+    )
+    portal = InternshalaPortal(sleep=no_sleep, wait_timeout_ms=1_000)
+
+    lines = await inspect_portal(
+        browser_page, portal, f"{INTERNSHALA}{INTERNSHALA_LISTING}", tmp_path / "snap"
+    )
+
+    report = "\n".join(lines)
+    assert "ok      easy apply button (2)" in report
+    assert "Apply form\n  ok      apply form (1)" in report
+    assert "ok      cover letter editor (only some forms) (1)" in report
+    assert "MISSING availability options (only job forms) (0)" in report
+    assert "ok      employer question (only some forms) (3)" in report
+    assert "ok      submit button (1)" in report
+    assert ("POST", INTERNSHALA_SUBMIT) not in site.requests
+    assert browser_page.url == "about:blank"
+    names = sorted(p.name.split("-", 2)[-1] for p in (tmp_path / "snap").iterdir())
+    assert names == [
+        "internshala-apply-form.html",
+        "internshala-job.html",
+        "internshala-search.html",
+    ]
+
+
+async def test_inspect_reports_an_apply_form_that_does_not_open(
+    browser_page: Page, tmp_path: Path
+) -> None:
+    await serve_internshala(
+        browser_page,
+        {INTERNSHALA_LISTING: "listing_page_1.html", INTERNSHALA_JOB: "internship_easy.html"},
+    )
+    portal = InternshalaPortal(sleep=no_sleep, wait_timeout_ms=1_000)
+
+    lines = await inspect_portal(
+        browser_page, portal, f"{INTERNSHALA}{INTERNSHALA_LISTING}", tmp_path / "snap"
+    )
+
+    assert lines[-2] == "Apply form failed: PageLayoutChanged: the application form did not open"
+    assert lines[-1].endswith("internshala-apply-form.html")
+    assert browser_page.url == "about:blank"
+
+
+async def test_inspect_skips_the_apply_form_when_the_first_job_is_not_easy_apply(
+    browser_page: Page, tmp_path: Path
+) -> None:
+    site = await serve_internshala(
+        browser_page,
+        {INTERNSHALA_LISTING: "listing_page_1.html", INTERNSHALA_JOB: "job_external.html"},
+    )
+    portal = InternshalaPortal(sleep=no_sleep, wait_timeout_ms=1_000)
+
+    lines = await inspect_portal(
+        browser_page, portal, f"{INTERNSHALA}{INTERNSHALA_LISTING}", tmp_path / "snap"
+    )
+
+    assert lines[-1] == "Apply form: not checked; the first job is not an easy apply"
+    assert ("GET", "/fixture-form") not in site.requests
+
+
+async def test_inspect_never_opens_naukris_apply(browser_page: Page, tmp_path: Path) -> None:
+    easy_path = (
+        "/job-listings-senior-backend-engineer-acme-corp-hyderabad-5-to-10-years-081225000101"
+    )
+    await serve(browser_page, {"/python-jobs": "search_page_1.html", easy_path: "job_easy.html"})
+    clicks: list[str] = []
+
+    def record_click(target_id: str) -> None:
+        clicks.append(target_id)
+
+    await browser_page.expose_function("recordClick", record_click)
+    await browser_page.add_init_script(
+        "document.addEventListener('click', (event) => window.recordClick(event.target.id))"
+    )
+    portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
+
+    lines = await inspect_portal(browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snap")
+
+    assert not any(line.startswith("Apply form") for line in lines)
+    assert clicks == []

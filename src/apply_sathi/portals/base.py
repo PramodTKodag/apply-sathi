@@ -1,10 +1,12 @@
 """What the daemon needs from any job portal, and the types portals return."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlparse
 
 from playwright.async_api import Page
 
@@ -63,6 +65,8 @@ class Question:
     kind: QuestionKind
     options: tuple[str, ...] = ()
     max_length: int | None = None
+    # The answer depends on the job (a cover letter): it is written for each job, never saved.
+    tailored: bool = False
 
     def __post_init__(self) -> None:
         if not self.text.strip():
@@ -105,6 +109,32 @@ def encode_choices(picks: Sequence[str]) -> str:
 def decode_choices(answer: str) -> tuple[str, ...]:
     """The picks in a multi_choice answer string made by `encode_choices`."""
     return tuple(answer.split(CHOICE_SEPARATOR))
+
+
+_UNSAFE_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
+
+
+def is_https_url_on(url: str, hosts: frozenset[str]) -> bool:
+    """True only for an https URL whose host is exactly one of `hosts`.
+
+    Backslashes, whitespace and control characters are rejected outright: browsers normalise
+    them differently from urlparse, which is how a parser-differential host bypass works.
+    """
+    if _UNSAFE_URL_CHARS.search(url):
+        return False
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if port not in (None, 443):
+        return False
+    return hostname in hosts
 
 
 class PortalBlocked(Exception):
@@ -151,6 +181,10 @@ class JobPortal(Protocol):
     login_url: str
     search_selectors: Mapping[str, str]
     job_selectors: Mapping[str, str]
+    # Whether `inspect` may open the apply form to count apply_form_selectors: only when
+    # opening it can never send an application.
+    can_inspect_apply_form: bool
+    apply_form_selectors: Mapping[str, str]
 
     def search_url(self, url: str, salary: SalaryRange) -> str:
         """The URL to open for a configured search URL, narrowed to the salary range."""
@@ -190,6 +224,11 @@ class JobPortal(Protocol):
 
     async def wait_for_takeover_result(self, page: Page, timeout_seconds: float) -> bool:
         """After a takeover, wait without acting; True once the portal shows success."""
+        ...
+
+    async def submit_application(self, page: Page) -> None:
+        """Send the application once every question is answered; a no-op where the last answer
+        already sent it."""
         ...
 
     async def confirm_applied(self, page: Page) -> bool: ...

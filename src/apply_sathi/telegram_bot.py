@@ -261,13 +261,13 @@ def _html_field(text: str, limit: int = MAX_SHORT_FIELD_CHARS) -> str:
     return escape(_clip(text, limit), quote=False)
 
 
-def _plain_failure(reason: str) -> str:
+def _plain_failure(reason: str, portal_name: str) -> str:
     """Plain words for a stored "ExceptionClass: message" failure. The raw text stays in the DB."""
     kind = reason.partition(":")[0]
     if kind == "PageLayoutChanged":
-        return "the Naukri page looked different than expected"
+        return f"the {portal_name} page looked different than expected"
     if "timeout" in reason.lower() or "net::" in reason:
-        return "Naukri took too long to respond"
+        return f"{portal_name} took too long to respond"
     return "something unexpected went wrong"
 
 
@@ -284,7 +284,7 @@ def _card_header(job: JobRecord, *, dry_run: bool, updated_at: datetime) -> str:
         case JobStatus.NEEDS_HUMAN if job.status_reason:
             detail = f" — {_html_field(job.status_reason, MAX_FIELD_CHARS)}"
         case JobStatus.FAILED if job.status_reason:
-            detail = f" — {_plain_failure(job.status_reason)}"
+            detail = f" — {_plain_failure(job.status_reason, job.portal.capitalize())}"
         case _:
             detail = ""
     return f"{emoji} {label}{detail}"
@@ -369,7 +369,7 @@ def job_card_buttons(job: JobRecord, *, dry_run: bool) -> list[list[Button]]:
         if job.status is JobStatus.FAILED:
             row.append(Button("🔁 Retry", f"retry:{job.id}"))
         rows.append(row)
-    rows.append([Button("Open on Naukri", url=job.url)])
+    rows.append([Button(f"Open on {job.portal.capitalize()}", url=job.url)])
     return rows
 
 
@@ -381,10 +381,16 @@ def _shown_answer(question: Question, answer: str) -> str:
 
 
 def _describe_suggestion(question: Question, suggestion: ResolvedAnswer) -> str:
+    """The suggestion exactly as it would be sent, so the owner approves what they have read.
+
+    Its length is bounded by Claude's output limit (ANSWER_OUTPUT_TOKENS) for an ordinary
+    answer, and by the fixed COVER_LETTER_MAX_CHARS for the cover letter. An employer's own
+    maxlength is not capped, so it bounds nothing here.
+    """
     keys = ", ".join(key.replace("_", " ") for key in suggestion.fact_keys)
     if SENSITIVE_FACT_KEYS.intersection(suggestion.fact_keys):
         return f"a value from your profile ({keys})"
-    return f"{_clip(_shown_answer(question, suggestion.text), 300)} (from your profile: {keys})"
+    return f"{_shown_answer(question, suggestion.text)} (from your profile: {keys})"
 
 
 def _has_option_buttons(question: Question) -> bool:

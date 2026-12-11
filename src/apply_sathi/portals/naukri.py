@@ -29,6 +29,7 @@ from apply_sathi.portals.base import (
     TakenOverInBrowser,
     UnsupportedQuestion,
     decode_choices,
+    is_https_url_on,
     options_are_distinct,
 )
 from apply_sathi.salary import SalaryRange
@@ -133,8 +134,9 @@ JOB_SELECTORS = {
     "already-applied marker": ALREADY_APPLIED,
     "job description": JOB_DESCRIPTION,
 }
+# Opening Naukri's apply can send the application at once, so `inspect` never opens it.
+APPLY_FORM_SELECTORS: dict[str, str] = {}
 
-_UNSAFE_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
 _JOB_ID = re.compile(r"/job-listings-[^/]*?-(\d{6,})/?$")
 _EMPLOYMENT = re.compile(r"Employment Type\s*:?\s*([^\n]+)", re.I)
 _CAPTCHA_PHRASES = (
@@ -158,26 +160,8 @@ _LIMIT_PHRASES = (
 
 
 def is_naukri_url(url: str) -> bool:
-    """True only for an https URL whose host is exactly a Naukri host.
-
-    Backslashes, whitespace and control characters are rejected outright: browsers normalise
-    them differently from urlparse, which is how a parser-differential host bypass works.
-    """
-    if _UNSAFE_URL_CHARS.search(url):
-        return False
-    try:
-        parsed = urlparse(url)
-        port = parsed.port
-        hostname = parsed.hostname
-    except ValueError:
-        return False
-    if parsed.scheme.lower() != "https":
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    if port not in (None, 443):
-        return False
-    return hostname in NAUKRI_HOSTS
+    """True only for an https URL whose host is exactly a Naukri host."""
+    return is_https_url_on(url, NAUKRI_HOSTS)
 
 
 def job_id_from_url(url: str) -> str | None:
@@ -372,6 +356,8 @@ class NaukriPortal:
     login_url = LOGIN_URL
     search_selectors = SEARCH_SELECTORS
     job_selectors = JOB_SELECTORS
+    can_inspect_apply_form = False
+    apply_form_selectors = APPLY_FORM_SELECTORS
 
     def __init__(
         self,
@@ -806,6 +792,9 @@ class NaukriPortal:
             await page.wait_for_load_state("domcontentloaded", timeout=self._timeout_ms)
         except PlaywrightTimeoutError:
             logger.info("the page did not finish loading within the wait; checking it anyway")
+
+    async def submit_application(self, page: Page) -> None:
+        """Nothing to do: Naukri's chat sends the application with the last answer."""
 
     async def confirm_applied(self, page: Page) -> bool:
         """Wait for the success message or the confirmation page, which can appear a moment after

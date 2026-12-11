@@ -117,6 +117,31 @@ def test_card_header_follows_the_job_status(status: JobStatus, reason: str, head
     assert card_text(job).splitlines()[0] == f"<b>{header}</b>"
 
 
+@pytest.mark.parametrize(
+    ("reason", "header"),
+    [
+        (
+            "PageLayoutChanged: <panel>",
+            "❌ Failed — the Internshala page looked different than expected",
+        ),
+        (
+            "TimeoutError: Timeout 30000ms exceeded.",
+            "❌ Failed — Internshala took too long to respond",
+        ),
+    ],
+)
+def test_a_failed_card_names_the_jobs_portal(reason: str, header: str) -> None:
+    job = job_record(
+        portal="internshala", status=JobStatus.FAILED, status_reason=reason, final_score=82
+    )
+    assert card_text(job).splitlines()[0] == f"<b>{header}</b>"
+
+
+def test_the_open_button_names_the_jobs_portal() -> None:
+    job = job_record(portal="internshala", status=JobStatus.APPLIED)
+    assert job_card_buttons(job, dry_run=False) == [[Button("Open on Internshala", url=job.url)]]
+
+
 def test_failed_card_never_shows_the_raw_exception_class_or_message() -> None:
     raw = "PageLayoutChanged: selector #apply-btn not found"
     job = job_record(status=JobStatus.FAILED, status_reason=raw, final_score=82)
@@ -685,6 +710,22 @@ def test_suggestion_citing_ctc_hides_the_number() -> None:
     )
     assert "a value from your profile (expected ctc lpa)" in text
     assert "26.75" not in text
+
+
+def test_a_long_suggested_answer_is_shown_in_full_within_one_message() -> None:
+    letter = ("I enjoy cleaning messy data and explaining what it shows. " * 20).strip()
+    letter = f"{letter}\n\n{letter}"[:2048]
+    suggestion = ResolvedAnswer(letter, AnswerSource.CLAUDE, ("skills", "highest_education"))
+    question = Question(
+        "Why should you be hired for this role? " * 20,
+        QuestionKind.TEXT,
+        max_length=2048,
+        tailored=True,
+    )
+    job = job_record(title="Data Analytics Intern " * 10, company="Example Labs " * 15)
+    text = format_question_message(job, question, suggestion, 600)
+    assert letter in text
+    assert len(text) <= 4096  # Telegram's limit for one message
 
 
 def test_digest() -> None:

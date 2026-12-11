@@ -8,7 +8,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from apply_sathi.browser import ensure_private_dir
-from apply_sathi.portals.base import JobPortal, PageLayoutChanged, PortalBlocked
+from apply_sathi.portals.base import ApplyType, JobPortal, PageLayoutChanged, PortalBlocked
 
 BLANK_PAGE = "about:blank"
 _INSPECTION_FAILURES = (PortalBlocked, PageLayoutChanged, PlaywrightError)
@@ -76,4 +76,26 @@ async def inspect_portal(
     lines += _format_counts("Job page", await count_selectors(page, portal.job_selectors))
     lines.append(f"  apply type: {detail.apply_type}; employment: {detail.employment_text or '-'}")
     lines += await _snapshot_lines(page, snapshot_dir, f"{portal.name}-job")
+    if portal.can_inspect_apply_form:
+        if detail.apply_type is ApplyType.EASY:
+            lines += await _inspect_apply_form(page, portal, snapshot_dir)
+        else:
+            lines.append("Apply form: not checked; the first job is not an easy apply")
+    return lines
+
+
+async def _inspect_apply_form(page: Page, portal: JobPortal, snapshot_dir: Path) -> list[str]:
+    """Open the first job's apply form, count its selectors, then leave it. Never submits."""
+    label = f"{portal.name}-apply-form"
+    try:
+        await portal.start_apply(page)
+        lines = _format_counts(
+            "Apply form", await count_selectors(page, portal.apply_form_selectors)
+        )
+        lines += await _snapshot_lines(page, snapshot_dir, label)
+    except _INSPECTION_FAILURES as exc:
+        lines = [_describe_failure("Apply form", exc)]
+        lines += await _snapshot_lines(page, snapshot_dir, label)
+    finally:
+        await portal.abandon_apply(page)
     return lines

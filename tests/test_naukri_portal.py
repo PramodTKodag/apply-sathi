@@ -1384,3 +1384,13 @@ async def test_answer_text_never_leaks_through_failed_typing(
     assert raised.value.__cause__ is None
     assert raised.value.__context__ is None
     assert secret not in caplog.text
+
+
+async def test_submit_application_does_nothing_on_naukri(page: Page) -> None:
+    await page.set_content('<button id="save" onclick="window.clicked = true">Save</button>')
+
+    await portal().submit_application(page)
+
+    assert await page.evaluate("window.clicked") is None
+    assert not NaukriPortal.can_inspect_apply_form
+    assert NaukriPortal.apply_form_selectors == {}

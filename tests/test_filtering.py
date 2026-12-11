@@ -47,6 +47,7 @@ def test_parse_experience(text: str, expected: tuple[float, float] | None) -> No
         ("70,000-90,000 PA", (0.7, 0.9)),
         ("3,00,000 - 4,50,000 P.A.", (3.0, 4.5)),
         ("15,000", None),
+        ("Unpaid", (0.0, 0.0)),
     ],
 )
 def test_parse_salary(text: str, expected: tuple[float, float] | None) -> None:
@@ -350,6 +351,7 @@ def internship_decision(
         ("12,000/month", (True, "")),
         ("10,000/month", (True, "")),
         ("6,000/month", (False, "stipend below ₹10,000/month")),
+        ("Unpaid", (False, "stipend below ₹10,000/month")),
         ("Not disclosed", (True, "")),
     ],
 )

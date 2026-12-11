@@ -1,8 +1,9 @@
 # apply-sathi
 
 A supervised job-application assistant that runs on your Mac. It searches job portals you
-choose (Naukri today), filters and scores each job against your resume with Claude, sends
-every match to you on Telegram for Approve/Skip, and applies only to the jobs you approve.
+choose (Naukri and Internshala), filters and scores each job against your resume with
+Claude, sends every match to you on Telegram for Approve/Skip, and applies only to the jobs
+you approve.
 Application questions are answered from your own profile facts; anything uncertain is sent
 to you instead of guessed.
 
@@ -51,7 +52,8 @@ in `profiles/<id>/config/search.yaml`, also run
 1. **Fill in your facts.** Edit `profiles/<id>/config/profile.yaml` (experience,
    notice period, CTC, skill years, `resume_path`) and `profiles/<id>/config/search.yaml`
    (search URLs, role tracks, filters,
-   schedule, caps). Paste Naukri search URLs without a salary filter (no `ctcFilter`); set
+   schedule, caps). For Internshala, see [Internshala](#internshala). Paste Naukri search
+   URLs without a salary filter (no `ctcFilter`); set
    `filters.salary_lpa` (`min` and `max`, in LPA) and the bot adds the salary filter to every
    search. Only `min` skips jobs; `max` just narrows the search. Internships can have their
    own floor; see [Freshers and early-career](#freshers-and-early-career). Both files are gitignored.
@@ -71,11 +73,12 @@ in `profiles/<id>/config/search.yaml`, also run
    uv run apply-sathi secrets set telegram --profile <id>
    uv run apply-sathi telegram link --profile <id>   # then send any message to your bot
    ```
-4. **Portal login.** `uv run apply-sathi login --profile <id>` opens a dedicated Chrome profile. Log in to
-   Naukri by hand (including any OTP) and press Enter in the terminal.
+4. **Portal login.** `uv run apply-sathi login [portal] --profile <id>` opens a dedicated Chrome
+   profile. Log in to the portal by hand (including any OTP) and press Enter in the terminal.
+   Without a portal name it logs in to the first enabled one; run it once per enabled portal.
 5. **Check.** `uv run apply-sathi check --profile <id>` must end with "Ready to run."
-6. **Inspect.** `uv run apply-sathi inspect --profile <id>` checks that the page code still matches Naukri.
-   Every line should say `ok`.
+6. **Inspect.** `uv run apply-sathi inspect [portal] --profile <id>` checks that the page code
+   still matches the portal. Every line should say `ok`. Run it once per enabled portal.
 7. **Dry run.** `uv run apply-sathi dry-run --profile <id>` searches and scores once.
    Telegram shows what would be sent for approval; nothing is applied.
 8. **Run.** `uv run apply-sathi profile use <id>` makes the profile active. Then
@@ -138,6 +141,38 @@ job whose minimum experience is more than your `total_experience_years` plus tha
 to experienced users too: with 5 years, a job asking for 7+ is skipped. Set it to `-1` to
 turn it off.
 
+## Internshala
+
+Turn it on in this order: `login` and `inspect` only accept an enabled portal, and they
+refuse to start while the bot runs.
+
+1. Stop the bot: `uv run apply-sathi uninstall-service`, or Ctrl-C in the terminal running
+   `uv run apply-sathi run`.
+2. Set `portals.internshala.enabled: true` and add `search_urls` (see **Search links**).
+3. `uv run apply-sathi login internshala --profile <id>` (see **Login**).
+4. `uv run apply-sathi inspect internshala --profile <id>` (see **Inspect**).
+5. Start it again: `uv run apply-sathi install-service`, or `uv run apply-sathi run` in a
+   terminal.
+
+- **Search links.** In `profiles/<id>/config/search.yaml`, set `portals.internshala.enabled:
+  true` and paste listing links into `search_urls`. Each link must be on internshala.com,
+  sit under `/internships/`, `/jobs/` or `/fresher-jobs/`, and have no `?…` part: Internshala
+  puts filters in the path, like `/stipend-10000/`. Internshala's Mumbai listing can also
+  include nearby areas such as Navi Mumbai and Thane; work from home needs its own link. A link Internshala sends to a different listing
+  gives no jobs and logs a warning.
+- **Login.** `uv run apply-sathi login internshala --profile <id>`, then sign in by hand.
+  The bot never fills in the login form or a captcha.
+- **Inspect.** `uv run apply-sathi inspect internshala --profile <id>` checks the listing and
+  job pages. If the first job is an easy apply, it also opens the form, counts its fields and
+  leaves the page without submitting; otherwise it reports the form as not checked.
+- **Applying.** Only easy-apply jobs are applied to; jobs with another kind of apply are
+  listed in the daily summary. Internshala sends the resume from your Internshala profile,
+  so keep it up to date there.
+- **Cover letters.** Claude writes a cover letter for each job from your profile facts. It
+  is never saved for reuse.
+- **Unpaid.** An internship that says "Unpaid" counts as zero pay, so a stipend floor skips
+  it.
+
 ## Daily use
 
 - Tap **Approve** or **Skip** on each job. Unanswered requests expire after 48 hours
@@ -198,8 +233,9 @@ If Claude Code reports it is not logged in, run `claude` and `/login` again, the
 `uv run apply-sathi resume`.
 
 If applications keep failing, the portal's page layout probably changed. Run
-`uv run apply-sathi inspect` (stop the service first) and update the selectors in
-`src/apply_sathi/portals/naukri.py`; HTML snapshots are saved in `profiles/<id>/data/snapshots/`.
+`uv run apply-sathi inspect <portal>` (stop the service first) and update the selectors in
+`src/apply_sathi/portals/<portal>.py`; HTML snapshots are saved in
+`profiles/<id>/data/snapshots/`.
 
 ## Files and privacy
 
@@ -226,7 +262,7 @@ uv run pytest
 uv run ruff format && uv run ruff check
 ```
 
-Tests never call Naukri, Claude or Telegram.
+Tests never call Naukri, Internshala, Claude or Telegram.
 
 ## License
 

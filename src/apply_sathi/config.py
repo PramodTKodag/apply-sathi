@@ -20,7 +20,7 @@ from apply_sathi.portals.registry import build_portal
 from apply_sathi.profiles import profile_root
 from apply_sathi.salary import SalaryRange
 
-SUPPORTED_PORTALS = frozenset({"naukri"})
+SUPPORTED_PORTALS = frozenset({"naukri", "internshala"})
 PROFILE_FILE = Path("config/profile.yaml")
 SEARCH_FILE = Path("config/search.yaml")
 _NESTED_FACTS = ("skill_years", "extra")

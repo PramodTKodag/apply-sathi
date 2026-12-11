@@ -66,7 +66,7 @@ FAILURES_BEFORE_PAUSE = 3
 # A job that closes the browser on every apply is requeued; after this many starts it fails.
 MAX_APPLY_ATTEMPTS = 3
 TAKEOVER_WITHOUT_SUCCESS = "you took over in Chrome and I saw no success message"
-QUESTION_CHANGED = "Naukri's question changed while I was waiting"
+QUESTION_CHANGED = "{portal}'s question changed while I was waiting"
 
 
 class QuestionsOutcome(StrEnum):
@@ -74,7 +74,7 @@ class QuestionsOutcome(StrEnum):
     # The owner answered a question in the browser; the rest of the panel is theirs.
     TAKEN_OVER = "taken over"
     UNANSWERED = "unanswered"
-    # Naukri showed a different message with no sign of the owner; nothing was entered.
+    # The portal showed a different question with no sign of the owner; nothing was entered.
     QUESTION_CHANGED = "question changed"
 
 
@@ -289,7 +289,7 @@ class Daemon:
                 self._store.add_job(
                     _job_from_card(portal.name, card),
                     JobStatus.SKIPPED_EXTERNAL,
-                    "redirects off Naukri",
+                    f"redirects off {portal.name.capitalize()}",
                 )
                 continue
             except PageLayoutChanged as exc:
@@ -491,8 +491,16 @@ class Daemon:
                 return True
             if questions is QuestionsOutcome.QUESTION_CHANGED:
                 await self._abandon(portal)
-                await self._needs_human(job, QUESTION_CHANGED)
+                await self._needs_human(
+                    job, QUESTION_CHANGED.format(portal=job.portal.capitalize())
+                )
                 return True
+            if questions is QuestionsOutcome.ANSWERED and outcome is ApplyStartOutcome.QUESTIONS:
+                try:
+                    await portal.submit_application(self._page)
+                except TakenOverInBrowser:
+                    logger.info("job %s: you changed the form in the browser before Submit", job.id)
+                    questions = QuestionsOutcome.TAKEN_OVER
             if questions is QuestionsOutcome.TAKEN_OVER:
                 # The page is the owner's now: it stays open, and only the result is watched.
                 if not await portal.wait_for_takeover_result(
@@ -510,7 +518,7 @@ class Daemon:
         except OffSiteNavigation as exc:
             logger.warning("job %s: %s", job.id, exc)
             await self._abandon(portal)
-            await self._needs_human(job, "the apply page took me off Naukri")
+            await self._needs_human(job, f"the apply page took me off {job.portal.capitalize()}")
             return True
         except UnsupportedQuestion as exc:
             logger.warning("job %s: %s", job.id, exc)
@@ -559,7 +567,11 @@ class Daemon:
     async def _answer_questions(self, portal: JobPortal, job: JobRecord) -> QuestionsOutcome:
         seen: set[str] = set()
         for _ in range(MAX_QUESTIONS_PER_APPLY):
-            question = await portal.read_question(self._page)
+            try:
+                question = await portal.read_question(self._page)
+            except TakenOverInBrowser:
+                logger.info("job %s: you changed the form in the browser", job.id)
+                return QuestionsOutcome.TAKEN_OVER
             if question is None:
                 return QuestionsOutcome.ANSWERED
             key = question_key(question)
@@ -670,8 +682,9 @@ class Daemon:
         if failures >= FAILURES_BEFORE_PAUSE:
             await self.pause(
                 f"{failures} applications failed in a row",
-                "The Naukri page may have changed. Check it: "
-                f"<code>uv run apply-sathi inspect</code>, then resume: {RESUME_COMMAND}",
+                f"The {job.portal.capitalize()} page may have changed. Check it: "
+                f"<code>uv run apply-sathi inspect {job.portal}</code>, "
+                f"then resume: {RESUME_COMMAND}",
             )
 
     # ---- tick and loop -------------------------------------------------------------------

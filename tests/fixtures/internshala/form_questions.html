@@ -1,0 +1,25 @@
+<form id="application-form" action="/application/submit/data-analytics-internship-in-mumbai-at-example-labs1800000001" method="post">
+  <div id="cover_letter_holder" class="form-group">
+    <label for="cover_letter">Why should you be hired for this role?</label>
+    <div class="ql-container"><div class="ql-editor" contenteditable="true"><p><br></p></div></div>
+    <textarea id="cover_letter" name="cover_letter" minlength="10" maxlength="2048" style="display: none"></textarea>
+  </div>
+  <div id="assessment_questions_container">
+    <div class="form-group additional_question">
+      <div class="assessment_question"><label for="question_1">Which tools have you used to clean data?</label></div>
+      <textarea id="question_1" name="additional_question_1" maxlength="500"></textarea>
+    </div>
+    <div class="form-group additional_question">
+      <div class="assessment_question"><label>Can you work from our Mumbai office?</label></div>
+      <div class="radio"><input type="radio" id="question_2_yes" name="additional_question_2" value="Yes"><label for="question_2_yes">Yes</label></div>
+      <div class="radio"><input type="radio" id="question_2_no" name="additional_question_2" value="No"><label for="question_2_no">No</label></div>
+    </div>
+    <div class="form-group additional_question">
+      <div class="assessment_question"><label>Which of these have you used?</label></div>
+      <div class="checkbox"><input type="checkbox" id="question_3_excel" name="additional_question_3[]" value="Excel"><label for="question_3_excel">Excel</label></div>
+      <div class="checkbox"><input type="checkbox" id="question_3_sql" name="additional_question_3[]" value="SQL"><label for="question_3_sql">SQL</label></div>
+      <div class="checkbox"><input type="checkbox" id="question_3_power_bi" name="additional_question_3[]" value="Power BI"><label for="question_3_power_bi">Power BI</label></div>
+    </div>
+  </div>
+  <input type="submit" id="submit" name="submit" class="btn btn-primary" value="Submit">
+</form>

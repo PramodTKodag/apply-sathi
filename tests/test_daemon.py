@@ -114,6 +114,8 @@ class FakePortal:
     login_url: str = "https://www.naukri.com/nlogin/login"
     search_selectors: dict[str, str] = field(default_factory=dict)
     job_selectors: dict[str, str] = field(default_factory=dict)
+    can_inspect_apply_form: bool = False
+    apply_form_selectors: dict[str, str] = field(default_factory=dict)
     logged_in: bool = True
     searches: int = 0
     searched_urls: list[str] = field(default_factory=list)
@@ -126,6 +128,8 @@ class FakePortal:
     watch_error: Exception | None = None
     # Questions the owner answers in the browser just before the bot acts on them.
     taken_over_before_acting: set[str] = field(default_factory=set)
+    # The read (1 for the first) that finds the owner has changed the form in the browser.
+    taken_over_on_read: int | None = None
     # Questions Naukri replaces (a nudge, say) while the bot waits for an answer.
     changed_before_acting: set[str] = field(default_factory=set)
     watches: int = 0
@@ -137,6 +141,9 @@ class FakePortal:
     confirm_error: Exception | None = None
     confirm_calls: int = 0
     takeover_waits: list[float] = field(default_factory=list)
+    submit_error: Exception | None = None
+    # The apply steps in the order the daemon took them: "answer", "submit", "confirm".
+    steps: list[str] = field(default_factory=list)
 
     async def is_logged_in(self, page: Page) -> bool:
         return self.logged_in
@@ -170,6 +177,8 @@ class FakePortal:
 
     async def read_question(self, page: Page) -> Question | None:
         self.reads += 1
+        if self.reads == self.taken_over_on_read:
+            raise TakenOverInBrowser("the owner changed the form in the browser")
         if self.question_error:
             raise self.question_error
         return self.questions.pop(0) if self.questions else None
@@ -185,6 +194,7 @@ class FakePortal:
         if self.answer_error:
             raise self.answer_error
         self.answers.append((question.text, answer))
+        self.steps.append("answer")
 
     async def upload_file(self, page: Page, question: Question, path: Path) -> None:
         self._check_still_on_screen(question)
@@ -207,7 +217,13 @@ class FakePortal:
             raise self.takeover_result_error
         return self.takeover_result
 
+    async def submit_application(self, page: Page) -> None:
+        self.steps.append("submit")
+        if self.submit_error:
+            raise self.submit_error
+
     async def confirm_applied(self, page: Page) -> bool:
+        self.steps.append("confirm")
         self.confirm_calls += 1
         if self.confirm_error:
             raise self.confirm_error
@@ -263,6 +279,13 @@ def with_portal_cap(config: AppConfig, cap: int) -> AppConfig:
     return config.model_copy(update={"search": search})
 
 
+def as_internshala(config: AppConfig) -> AppConfig:
+    """The config with its Naukri settings under the name internshala instead."""
+    portals = {"internshala": config.search.portals["naukri"]}
+    search = config.search.model_copy(update={"portals": portals})
+    return config.model_copy(update={"search": search})
+
+
 def harness(
     config: AppConfig,
     portal: FakePortal,
@@ -300,7 +323,7 @@ def harness(
         scorer=Scorer.from_config(claude, config, resume_text),
         resolver=resolver,
         gateway=gateway,
-        portals={"naukri": portal},
+        portals={portal.name: portal},
         page=cast(Page, object()),
         save_screenshot=save_screenshot,
         clock=clock,
@@ -318,8 +341,8 @@ def alerts(h: Harness) -> list[SentMessage]:
     return [message for message in h.sender.sent if not message.text.startswith("📊")]
 
 
-def approved_job(store: Store, job_id: str = "101") -> int:
-    record_id = store.add_job(new_job(portal_job_id=job_id, url=f"{BASE}-{job_id}"))
+def approved_job(store: Store, job_id: str = "101", portal: str = "naukri") -> int:
+    record_id = store.add_job(new_job(portal=portal, portal_job_id=job_id, url=f"{BASE}-{job_id}"))
     store.record_score(
         record_id, final_score=85, track="none", fits=[], mismatches=[], not_stated=[], verdict=""
     )
@@ -699,6 +722,78 @@ async def test_apply_answers_questions_and_records_success(app_config: AppConfig
     assert any(text.startswith("✅ Applied to") for text in sent_texts(h))
 
 
+async def test_the_form_is_submitted_after_the_answers_and_before_the_success_check(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, questions=[NOTICE])
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["answer", "submit", "confirm"]
+    assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+async def test_a_form_without_questions_is_submitted_too(app_config: AppConfig) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))})
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["submit", "confirm"]
+    assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+async def test_an_apply_the_portal_sent_at_once_is_not_submitted_again(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, start=ApplyStartOutcome.SUBMITTED)
+    h = harness(app_config, portal)
+    approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["confirm"]
+
+
+@pytest.mark.parametrize(
+    ("shows_applied", "status"), [(True, JobStatus.APPLIED), (False, JobStatus.FAILED)]
+)
+async def test_a_failed_submit_checks_whether_the_application_went_through(
+    app_config: AppConfig, shows_applied: bool, status: JobStatus
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        submit_error=PageLayoutChanged("the form stayed open after Submit"),
+        confirm=shows_applied,
+    )
+    h = harness(app_config, portal)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == ["answer", "submit", "confirm"]
+    assert h.store.get_job(job_id).status is status
+
+
+async def test_nothing_is_submitted_when_a_question_goes_unanswered(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(details={"101": detail(card("101"))}, questions=[ASKED])
+    h = harness(app_config, portal)
+    h.claude.queue(CLAUDE_NEEDS_HUMAN)
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    assert portal.steps == []
+    assert portal.abandoned
+    assert h.store.get_job(job_id).status is JobStatus.NEEDS_HUMAN
+
+
 def logged_answers(store: Store) -> list[tuple[str, str, str]]:
     rows = store._db.execute(
         "SELECT question_text, source, answer_text FROM answers_log ORDER BY id"
@@ -982,6 +1077,7 @@ async def test_a_takeover_found_just_before_the_bot_acts_hands_the_job_to_the_ow
     assert portal.reads == 1
     assert portal.uploads == []
     assert portal.answers == []
+    assert portal.steps == []
     assert logged_answers(h.store) == []
     assert portal.takeover_waits == [30]
     assert not portal.abandoned
@@ -992,6 +1088,67 @@ async def test_a_takeover_found_just_before_the_bot_acts_hands_the_job_to_the_ow
         assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
         assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
         assert h.daemon.paused_reason() is None
+    assert no_tasks_left()
+
+
+@pytest.mark.parametrize("success_shown", [True, False])
+async def test_a_takeover_found_when_reading_the_next_question_hands_the_job_to_the_owner(
+    app_config: AppConfig, success_shown: bool
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE, ASKED],
+        taken_over_on_read=2,
+        takeover_result=success_shown,
+    )
+    h = harness(app_config, portal, reply_timeout_seconds=30)
+    h.store.set_setting(Setting.CONSECUTIVE_FAILURES, "2")
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    job = h.store.get_job(job_id)
+    assert portal.reads == 2
+    assert portal.steps == ["answer"]
+    assert portal.takeover_waits == [30]
+    assert not portal.abandoned
+    assert h.daemon.paused_reason() is None
+    if success_shown:
+        assert job.status is JobStatus.APPLIED
+        assert h.store.applied_count(ist(11).date()) == 1
+    else:
+        assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
+        assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
+    assert no_tasks_left()
+
+
+@pytest.mark.parametrize("success_shown", [True, False])
+async def test_a_takeover_found_just_before_submit_hands_the_job_to_the_owner(
+    app_config: AppConfig, success_shown: bool
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        submit_error=TakenOverInBrowser("the owner changed the form in the browser"),
+        takeover_result=success_shown,
+    )
+    h = harness(app_config, portal, reply_timeout_seconds=30)
+    h.store.set_setting(Setting.CONSECUTIVE_FAILURES, "2")
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    job = h.store.get_job(job_id)
+    assert portal.steps == ["answer", "submit"]
+    assert portal.takeover_waits == [30]
+    assert not portal.abandoned
+    assert h.daemon.paused_reason() is None
+    if success_shown:
+        assert job.status is JobStatus.APPLIED
+        assert h.store.applied_count(ist(11).date()) == 1
+    else:
+        assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
+        assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
     assert no_tasks_left()
 
 
@@ -1726,3 +1883,74 @@ async def test_a_failed_job_requeued_by_the_owner_is_applied_like_any_approved_j
 
     assert await h.daemon.apply_next()
     assert h.store.get_job(job_id).status is JobStatus.APPLIED
+
+
+# ---- portal names in messages ----------------------------------------------------------------
+
+
+async def test_an_off_site_internshala_job_names_internshala(app_config: AppConfig) -> None:
+    portal = FakePortal(
+        name="internshala",
+        cards=[card("1")],
+        get_job_error=OffSiteNavigation("left Internshala for host example.org"),
+    )
+    h = harness(as_internshala(app_config), portal)
+
+    await h.daemon.search_and_score()
+
+    assert h.store.get_job(1).status_reason == "redirects off Internshala"
+
+
+async def test_leaving_internshala_while_applying_names_internshala(
+    app_config: AppConfig,
+) -> None:
+    portal = FakePortal(
+        name="internshala",
+        details={"101": detail(card("101"))},
+        start_error=OffSiteNavigation("left Internshala for host example.org"),
+    )
+    h = harness(as_internshala(app_config), portal)
+    job_id = approved_job(h.store, portal="internshala")
+
+    await h.daemon.apply_next()
+
+    assert h.store.get_job(job_id).status_reason == "the apply page took me off Internshala"
+
+
+async def test_a_changed_internshala_question_names_internshala(app_config: AppConfig) -> None:
+    portal = FakePortal(
+        name="internshala",
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        changed_before_acting={NOTICE.text},
+    )
+    h = harness(as_internshala(app_config), portal)
+    job_id = approved_job(h.store, portal="internshala")
+
+    await h.daemon.apply_next()
+
+    assert h.store.get_job(job_id).status_reason == (
+        "Internshala's question changed while I was waiting"
+    )
+
+
+async def test_three_internshala_failures_point_to_inspecting_internshala(
+    app_config: AppConfig,
+) -> None:
+    ids = ("101", "102", "103")
+    portal = FakePortal(
+        name="internshala",
+        details={c: detail(card(c)) for c in ids},
+        start=ApplyStartOutcome.SUBMITTED,
+        confirm=False,
+    )
+    h = harness(as_internshala(app_config), portal)
+    for job_id in ids:
+        approved_job(h.store, job_id, portal="internshala")
+    for _ in ids:
+        assert await h.daemon.apply_next()
+        h.clock.advance(minutes=5)
+
+    pause_notice = sent_texts(h)[-1]
+    assert "The Internshala page may have changed" in pause_notice
+    assert "<code>uv run apply-sathi inspect internshala</code>" in pause_notice

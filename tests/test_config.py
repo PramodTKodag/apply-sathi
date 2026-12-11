@@ -218,6 +218,25 @@ def test_search_url_with_a_salary_filter_blocks_startup(
     ]
 
 
+def test_internshala_search_links_are_checked_at_startup(
+    make_project: Callable[..., Path],
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["portals"]["internshala"] = {
+            "search_urls": [
+                "https://internshala.com/internships/data-analytics-internship-in-mumbai/",
+                "https://internshala.com/internships/python-internship/?stipend=10000",
+            ]
+        }
+
+    root = make_project(ready_profile, mutate)
+    (root / "Resume.pdf").write_bytes(b"%PDF-1.4")
+    assert dry_run_problems(load_test_profile(root)) == [
+        "search.yaml: portals.internshala.search_urls[1] must not have a ?… part; "
+        "put filters in the path, like /stipend-10000/"
+    ]
+
+
 @pytest.mark.parametrize(("value", "text"), [(8.0, "8"), (6.5, "6.5"), (30, "30")])
 def test_format_number(value: float, text: str) -> None:
     assert format_number(value) == text
