@@ -128,6 +128,8 @@ class FakePortal:
     watch_error: Exception | None = None
     # Questions the owner answers in the browser just before the bot acts on them.
     taken_over_before_acting: set[str] = field(default_factory=set)
+    # The read (1 for the first) that finds the owner has changed the form in the browser.
+    taken_over_on_read: int | None = None
     # Questions Naukri replaces (a nudge, say) while the bot waits for an answer.
     changed_before_acting: set[str] = field(default_factory=set)
     watches: int = 0
@@ -175,6 +177,8 @@ class FakePortal:
 
     async def read_question(self, page: Page) -> Question | None:
         self.reads += 1
+        if self.reads == self.taken_over_on_read:
+            raise TakenOverInBrowser("the owner changed the form in the browser")
         if self.question_error:
             raise self.question_error
         return self.questions.pop(0) if self.questions else None
@@ -1084,6 +1088,67 @@ async def test_a_takeover_found_just_before_the_bot_acts_hands_the_job_to_the_ow
         assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
         assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
         assert h.daemon.paused_reason() is None
+    assert no_tasks_left()
+
+
+@pytest.mark.parametrize("success_shown", [True, False])
+async def test_a_takeover_found_when_reading_the_next_question_hands_the_job_to_the_owner(
+    app_config: AppConfig, success_shown: bool
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE, ASKED],
+        taken_over_on_read=2,
+        takeover_result=success_shown,
+    )
+    h = harness(app_config, portal, reply_timeout_seconds=30)
+    h.store.set_setting(Setting.CONSECUTIVE_FAILURES, "2")
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    job = h.store.get_job(job_id)
+    assert portal.reads == 2
+    assert portal.steps == ["answer"]
+    assert portal.takeover_waits == [30]
+    assert not portal.abandoned
+    assert h.daemon.paused_reason() is None
+    if success_shown:
+        assert job.status is JobStatus.APPLIED
+        assert h.store.applied_count(ist(11).date()) == 1
+    else:
+        assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
+        assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
+    assert no_tasks_left()
+
+
+@pytest.mark.parametrize("success_shown", [True, False])
+async def test_a_takeover_found_just_before_submit_hands_the_job_to_the_owner(
+    app_config: AppConfig, success_shown: bool
+) -> None:
+    portal = FakePortal(
+        details={"101": detail(card("101"))},
+        questions=[NOTICE],
+        submit_error=TakenOverInBrowser("the owner changed the form in the browser"),
+        takeover_result=success_shown,
+    )
+    h = harness(app_config, portal, reply_timeout_seconds=30)
+    h.store.set_setting(Setting.CONSECUTIVE_FAILURES, "2")
+    job_id = approved_job(h.store)
+
+    assert await h.daemon.apply_next()
+
+    job = h.store.get_job(job_id)
+    assert portal.steps == ["answer", "submit"]
+    assert portal.takeover_waits == [30]
+    assert not portal.abandoned
+    assert h.daemon.paused_reason() is None
+    if success_shown:
+        assert job.status is JobStatus.APPLIED
+        assert h.store.applied_count(ist(11).date()) == 1
+    else:
+        assert (job.status, job.status_reason) == (JobStatus.NEEDS_HUMAN, TAKEOVER_REASON)
+        assert h.store.get_setting(Setting.CONSECUTIVE_FAILURES) == "2"
     assert no_tasks_left()
 
 

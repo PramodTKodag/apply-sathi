@@ -495,6 +495,12 @@ class Daemon:
                     job, QUESTION_CHANGED.format(portal=job.portal.capitalize())
                 )
                 return True
+            if questions is QuestionsOutcome.ANSWERED and outcome is ApplyStartOutcome.QUESTIONS:
+                try:
+                    await portal.submit_application(self._page)
+                except TakenOverInBrowser:
+                    logger.info("job %s: you changed the form in the browser before Submit", job.id)
+                    questions = QuestionsOutcome.TAKEN_OVER
             if questions is QuestionsOutcome.TAKEN_OVER:
                 # The page is the owner's now: it stays open, and only the result is watched.
                 if not await portal.wait_for_takeover_result(
@@ -502,12 +508,9 @@ class Daemon:
                 ):
                     await self._needs_human(job, TAKEOVER_WITHOUT_SUCCESS)
                     return True
-            else:
-                if outcome is ApplyStartOutcome.QUESTIONS:
-                    await portal.submit_application(self._page)
-                if not await portal.confirm_applied(self._page):
-                    may_have_applied = False
-                    raise PageLayoutChanged("no success message after applying")
+            elif not await portal.confirm_applied(self._page):
+                may_have_applied = False
+                raise PageLayoutChanged("no success message after applying")
         except PortalBlocked as exc:
             await self._needs_human(job, f"{job.portal.capitalize()} showed a {exc.kind} check")
             await self._on_block(job.portal, exc)
@@ -564,7 +567,11 @@ class Daemon:
     async def _answer_questions(self, portal: JobPortal, job: JobRecord) -> QuestionsOutcome:
         seen: set[str] = set()
         for _ in range(MAX_QUESTIONS_PER_APPLY):
-            question = await portal.read_question(self._page)
+            try:
+                question = await portal.read_question(self._page)
+            except TakenOverInBrowser:
+                logger.info("job %s: you changed the form in the browser", job.id)
+                return QuestionsOutcome.TAKEN_OVER
             if question is None:
                 return QuestionsOutcome.ANSWERED
             key = question_key(question)
