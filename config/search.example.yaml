@@ -12,7 +12,8 @@ portals:
     # https://internshala.com/internships/data-analytics-internship-in-mumbai/
     # Each link must be on internshala.com, sit under /internships/, /jobs/ or /fresher-jobs/
     # and have no ?… part: Internshala puts filters in the path (/stipend-10000/).
-    # A Mumbai link also lists Navi Mumbai and Thane; work from home needs its own link.
+    # Internshala's Mumbai listing can also include nearby areas such as Navi Mumbai and Thane;
+    # work from home needs its own link.
     search_urls: []
     daily_apply_cap: 10
     max_result_pages_per_search: 2

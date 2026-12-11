@@ -146,13 +146,14 @@ turn it off.
 - **Search links.** In `profiles/<id>/config/search.yaml`, set `portals.internshala.enabled:
   true` and paste listing links into `search_urls`. Each link must be on internshala.com,
   sit under `/internships/`, `/jobs/` or `/fresher-jobs/`, and have no `?…` part: Internshala
-  puts filters in the path, like `/stipend-10000/`. A Mumbai link also lists Navi Mumbai and
-  Thane; work from home needs its own link. A link Internshala sends to a different listing
+  puts filters in the path, like `/stipend-10000/`. Internshala's Mumbai listing can also
+  include nearby areas such as Navi Mumbai and Thane; work from home needs its own link. A link Internshala sends to a different listing
   gives no jobs and logs a warning.
 - **Login.** `uv run apply-sathi login internshala --profile <id>`, then sign in by hand.
   The bot never fills in the login form or a captcha.
-- **Inspect.** `uv run apply-sathi inspect internshala --profile <id>` also opens the first
-  easy-apply form, counts its fields and leaves the page without submitting.
+- **Inspect.** `uv run apply-sathi inspect internshala --profile <id>` checks the listing and
+  job pages. If the first job is an easy apply, it also opens the form, counts its fields and
+  leaves the page without submitting; otherwise it reports the form as not checked.
 - **Applying.** Only easy-apply jobs are applied to; jobs with another kind of apply are
   listed in the daily summary. Internshala sends the resume from your Internshala profile,
   so keep it up to date there.
