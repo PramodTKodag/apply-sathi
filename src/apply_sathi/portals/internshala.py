@@ -26,6 +26,7 @@ from apply_sathi.portals.base import (
     TakenOverInBrowser,
     UnsupportedQuestion,
     decode_choices,
+    is_https_url_on,
     options_are_distinct,
 )
 from apply_sathi.salary import SalaryRange
@@ -158,7 +159,6 @@ APPLY_FORM_SELECTORS = {
     "submit button": SUBMIT_BUTTON,
 }
 
-_UNSAFE_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
 _PAGE_SUFFIX = re.compile(r"/page-\d+/?$")
 # Unverified: no limit notice was seen; these are the phrases such a notice would use.
 _LIMIT_PHRASES = (
@@ -207,26 +207,8 @@ _FORM_STATE = """([formSelector, inputSelector]) => {
 
 
 def is_internshala_url(url: str) -> bool:
-    """True only for an https URL whose host is exactly an Internshala host.
-
-    Backslashes, whitespace and control characters are rejected outright: browsers normalise
-    them differently from urlparse, which is how a parser-differential host bypass works.
-    """
-    if _UNSAFE_URL_CHARS.search(url):
-        return False
-    try:
-        parsed = urlparse(url)
-        port = parsed.port
-        hostname = parsed.hostname
-    except ValueError:
-        return False
-    if parsed.scheme.lower() != "https":
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    if port not in (None, 443):
-        return False
-    return hostname in INTERNSHALA_HOSTS
+    """True only for an https URL whose host is exactly an Internshala host."""
+    return is_https_url_on(url, INTERNSHALA_HOSTS)
 
 
 def search_link_problem(url: str) -> str | None:

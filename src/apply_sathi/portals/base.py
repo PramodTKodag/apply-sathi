@@ -1,10 +1,12 @@
 """What the daemon needs from any job portal, and the types portals return."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlparse
 
 from playwright.async_api import Page
 
@@ -107,6 +109,32 @@ def encode_choices(picks: Sequence[str]) -> str:
 def decode_choices(answer: str) -> tuple[str, ...]:
     """The picks in a multi_choice answer string made by `encode_choices`."""
     return tuple(answer.split(CHOICE_SEPARATOR))
+
+
+_UNSAFE_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
+
+
+def is_https_url_on(url: str, hosts: frozenset[str]) -> bool:
+    """True only for an https URL whose host is exactly one of `hosts`.
+
+    Backslashes, whitespace and control characters are rejected outright: browsers normalise
+    them differently from urlparse, which is how a parser-differential host bypass works.
+    """
+    if _UNSAFE_URL_CHARS.search(url):
+        return False
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if port not in (None, 443):
+        return False
+    return hostname in hosts
 
 
 class PortalBlocked(Exception):
