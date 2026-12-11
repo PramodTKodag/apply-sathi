@@ -273,8 +273,9 @@ class Filters(_Strict):
         default_factory=lambda: ["full_time"], min_length=1
     )
     salary_lpa: SalaryRange
-    # Internships only, in rupees per month; unset means internships use salary_lpa.min.
-    internship_stipend_min_per_month: int | None = Field(default=None, gt=0)
+    # Internships only, in rupees per month; unset means internships use salary_lpa.min,
+    # and 0 includes unpaid internships.
+    internship_stipend_min_per_month: int | None = Field(default=None, ge=0)
     senior_min_years: float = Field(default=6, ge=0)
     # Skip a job whose minimum experience is above your years plus this many.
     max_experience_gap_years: float = 1

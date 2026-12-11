@@ -34,7 +34,8 @@ _RUPEE_SALARY = re.compile(
     rf"(?:(?P<month>{_PER_MONTH})|{_PER_YEAR})",
     re.I,
 )
-# Internshala shows "Unpaid" where a stipend would be: pay of zero, so a stipend floor skips it.
+# Internshala shows "Unpaid" where a stipend would be: pay of zero, so only a stipend floor of 0
+# keeps it.
 _UNPAID = re.compile(r"\bunpaid\b", re.I)
 _RUPEES_PER_LAKH = 100_000
 _MONTHS_PER_YEAR = 12

@@ -373,7 +373,27 @@ def test_stipend_floor_does_not_apply_to_full_time_jobs() -> None:
     )
 
 
-@pytest.mark.parametrize("floor", [0, -5000])
-def test_stipend_floor_must_be_positive(floor: int) -> None:
+@pytest.mark.parametrize(
+    ("salary_text", "expected"),
+    [
+        ("Unpaid", (True, "")),
+        ("6,000/month", (True, "")),
+        ("Not disclosed", (True, "")),
+    ],
+)
+def test_a_zero_stipend_floor_includes_unpaid_internships(
+    salary_text: str, expected: tuple[bool, str]
+) -> None:
+    assert internship_decision(salary_text, stipend_floor=0) == expected
+
+
+def test_a_zero_stipend_floor_still_holds_full_time_jobs_to_the_salary_floor() -> None:
+    assert internship_decision("1-1.5 Lacs P.A.", title="Data Analyst", stipend_floor=0) == (
+        False,
+        "salary below 1.8 LPA",
+    )
+
+
+def test_stipend_floor_cannot_be_negative() -> None:
     with pytest.raises(ValidationError):
-        Filters(salary_lpa=SalaryRange(min=1.8, max=6), internship_stipend_min_per_month=floor)
+        Filters(salary_lpa=SalaryRange(min=1.8, max=6), internship_stipend_min_per_month=-5000)
