@@ -97,7 +97,8 @@ SUCCESS_TEXT = "successfully applied|applied successfully"
 SAVE_APPLY_PATH = "/myapply/saveApply"
 APPLIED_BANNER = 'Applied to "{title}"'
 # Session and challenges
-LOGGED_IN_MARKER = 'div.nI-gNb-drawer, a[href*="/mnjuser/profile"]'
+# The header's menu icon: shown when logged in on classic Naukri and on TopTier, absent when not.
+LOGGED_IN_MARKER = ".nI-gNb-drawer__icon"
 # Visible challenges only: the invisible reCAPTCHA badge sits on most pages and must not match.
 CAPTCHA_MARKER = (
     'iframe[src*="recaptcha"][src*="bframe"]:visible, '
@@ -405,12 +406,6 @@ async def _is_checked_as(box: Locator, ticked: bool) -> bool:
     return await box.is_checked() == ticked
 
 
-async def _text(locator: Locator) -> str:
-    if await locator.count() == 0:
-        return ""
-    return " ".join((await locator.first.inner_text()).split())
-
-
 class NaukriPortal:
     name = "naukri"
     login_url = LOGIN_URL
@@ -492,43 +487,34 @@ class NaukriPortal:
     async def search(self, page: Page, url: str, max_pages: int) -> list[JobCard]:
         found: dict[str, JobCard] = {}
         for number in range(1, max_pages + 1):
-            await self._goto(page, paged_url(url, number))
+            page_url = paged_url(url, number)
             try:
-                await page.locator(CARD).first.wait_for(timeout=self._timeout_ms)
+                cards = await self._read_search_page(page, page_url)
             except PlaywrightTimeoutError:
+                if number == 1:
+                    raise PageLayoutChanged(f"search data not found on {page_url}") from None
                 break
-            fresh = [c for c in await self._read_cards(page) if c.portal_job_id not in found]
+            fresh = [c for c in cards if c.portal_job_id not in found]
             if not fresh:
                 break
             found.update((c.portal_job_id, c) for c in fresh)
             await self._pause(2.0, 5.0)
         return list(found.values())
 
-    async def _read_cards(self, page: Page) -> list[JobCard]:
-        cards = []
-        for element in await page.locator(CARD).all():
-            job_id = await element.get_attribute("data-job-id")
-            title_link = element.locator(CARD_TITLE)
-            href = (
-                await title_link.first.get_attribute("href") if await title_link.count() else None
-            )
-            if not job_id or not href:
-                continue
-            url = urljoin(page.url, href)
-            if not is_naukri_url(url):
-                continue
-            cards.append(
-                JobCard(
-                    portal_job_id=job_id,
-                    url=url,
-                    title=await _text(title_link),
-                    company=await _text(element.locator(CARD_COMPANY)),
-                    location=await _text(element.locator(CARD_LOCATION)),
-                    experience_text=await _text(element.locator(CARD_EXPERIENCE)),
-                    salary_text=await _text(element.locator(CARD_SALARY)),
-                )
-            )
-        return cards
+    async def _read_search_page(self, page: Page, url: str) -> list[JobCard]:
+        """Open a results page and read its jobs from the search data the page itself loads."""
+        async with page.expect_response(
+            lambda response: is_search_data_url(response.url), timeout=self._timeout_ms
+        ) as search_data:
+            await self._goto(page, url)
+        response = await search_data.value
+        if response.status != 200:
+            raise PageLayoutChanged(f"search data request failed with status {response.status}")
+        try:
+            data = await response.json()
+        except (PlaywrightError, ValueError) as exc:
+            raise PageLayoutChanged("search data is not readable JSON") from exc
+        return job_cards_from_search_data(data, page.url)
 
     async def get_job(self, page: Page, card: JobCard) -> JobDetail:
         self._job_title = card.title

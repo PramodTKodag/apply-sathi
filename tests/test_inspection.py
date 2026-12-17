@@ -12,7 +12,7 @@ from apply_sathi.portals.internshala import InternshalaPortal
 from apply_sathi.portals.naukri import NaukriPortal
 from test_internshala_portal import serve as serve_internshala
 from test_internshala_portal import serve_apply_flow
-from test_naukri_portal import no_sleep, serve
+from test_naukri_portal import SEARCH_DATA_ROUTES, no_sleep, serve
 
 BASE = "https://www.naukri.com"
 
@@ -47,7 +47,8 @@ async def test_inspect_reports_selectors_and_saves_private_snapshots(
             "/python-jobs": "search_page_1.html",
             easy_path: "job_easy.html",
             direct_path: "job_direct.html",
-        },
+        }
+        | SEARCH_DATA_ROUTES,
     )
     portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
     lines = await inspect_portal(
@@ -100,7 +101,8 @@ async def test_inspect_reports_a_missing_job_description_with_counts(
     await serve(
         browser_page,
         {"/python-jobs": "search_page_1.html", "/missing": "search_empty.html"}
-        | {easy_path: "search_empty.html"},
+        | {easy_path: "search_empty.html"}
+        | SEARCH_DATA_ROUTES,
     )
     portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
     lines = await inspect_portal(browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snap")
@@ -210,7 +212,10 @@ async def test_inspect_never_opens_naukris_apply(browser_page: Page, tmp_path: P
     easy_path = (
         "/job-listings-senior-backend-engineer-acme-corp-hyderabad-5-to-10-years-081225000101"
     )
-    await serve(browser_page, {"/python-jobs": "search_page_1.html", easy_path: "job_easy.html"})
+    await serve(
+        browser_page,
+        {"/python-jobs": "search_page_1.html", easy_path: "job_easy.html"} | SEARCH_DATA_ROUTES,
+    )
     clicks: list[str] = []
 
     def record_click(target_id: str) -> None:
