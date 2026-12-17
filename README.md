@@ -78,7 +78,8 @@ in `profiles/<id>/config/search.yaml`, also run
    Without a portal name it logs in to the first enabled one; run it once per enabled portal.
 5. **Check.** `uv run apply-sathi check --profile <id>` must end with "Ready to run."
 6. **Inspect.** `uv run apply-sathi inspect [portal] --profile <id>` checks that the page code
-   still matches the portal. Every line should say `ok`. Run it once per enabled portal.
+   still matches the portal. The lines for your account's layout (classic or TopTier) should
+   say `ok`; the other layout's lines may say `MISSING`. Run it once per enabled portal.
 7. **Dry run.** `uv run apply-sathi dry-run --profile <id>` searches and scores once.
    Telegram shows what would be sent for approval; nothing is applied.
 8. **Run.** `uv run apply-sathi profile use <id>` makes the profile active. Then

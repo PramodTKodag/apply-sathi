@@ -1,0 +1,36 @@
+{
+  "noOfJobs": 3,
+  "jobDetails": [
+    {
+      "jobId": "081225000101",
+      "title": "Senior Backend Engineer",
+      "companyName": "Acme Corp",
+      "jdURL": "/job-listings-senior-backend-engineer-acme-corp-hyderabad-5-to-10-years-081225000101",
+      "placeholders": [
+        {"type": "experience", "label": "5-10 Yrs"},
+        {"type": "salary", "label": "20-30 Lacs P.A."},
+        {"type": "location", "label": "Hyderabad"}
+      ],
+      "companyApplyJob": false
+    },
+    {
+      "jobId": "081225000102",
+      "title": "Lead Python Developer",
+      "companyName": "Globex",
+      "jdURL": "/job-listings-lead-python-developer-globex-kolkata-8-to-12-years-081225000102",
+      "placeholders": [
+        {"type": "experience", "label": "8-12 Yrs"},
+        {"type": "salary", "label": "Not disclosed"},
+        {"type": "location", "label": "Kolkata"}
+      ],
+      "companyApplyJob": false
+    },
+    {
+      "jobId": "081225000103",
+      "title": "Too Good To Be True",
+      "companyName": "Nobody",
+      "jdURL": "https://evil.example.com/job-listings-phish-081225000103",
+      "placeholders": []
+    }
+  ]
+}

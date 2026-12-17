@@ -1,0 +1,34 @@
+{
+  "noOfJobs": 2,
+  "jobDetails": [
+    {
+      "jobId": "171226000201",
+      "title": "Principal Engineer",
+      "companyName": "Umbrella Labs",
+      "jdURL": "/job-listings-principal-engineer-umbrella-labs-pune-10-to-15-years-171226000201",
+      "jobDescription": "Lead the payments platform.",
+      "placeholders": [
+        {"type": "experience", "label": "10-15 Yrs"},
+        {"type": "salary", "label": "22.5-37.5 Lacs PA"},
+        {"type": "location", "label": "Pune"}
+      ],
+      "jobApplyType": "quickApply",
+      "companyApplyJob": false,
+      "questionnaireIdPresent": true
+    },
+    {
+      "jobId": "171226000202",
+      "title": "Platform Architect",
+      "companyName": "Hooli",
+      "jdURL": "/job-listings-platform-architect-hooli-mumbai-12-to-16-years-171226000202",
+      "jobDescription": "Own the platform roadmap.",
+      "placeholders": [
+        {"type": "experience", "label": "12-16 Yrs"},
+        {"type": "location", "label": "Mumbai"}
+      ],
+      "jobApplyType": "companyApply",
+      "companyApplyJob": true,
+      "questionnaireIdPresent": false
+    }
+  ]
+}

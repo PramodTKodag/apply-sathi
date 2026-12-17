@@ -56,16 +56,17 @@ SALARY_BANDS = (
 
 # Search results
 CARD = "div.srp-jobtuple-wrapper[data-job-id]"
-CARD_TITLE = "a.title"
-CARD_COMPANY = "a.comp-name"
-CARD_EXPERIENCE = "span.expwdth"
-CARD_SALARY = "span.sal-wrap span"
-CARD_LOCATION = "span.locWdth"
 # Job page
 APPLY_BUTTON = "button#apply-button"
 COMPANY_SITE_BUTTON = "button#company-site-button"
 ALREADY_APPLIED = "#already-applied"
 JOB_DESCRIPTION = '[class*="job-desc-container"]'
+# TopTier job page. One apply button stacks its labels; the shown one carries translate-y-0.
+TOPTIER_JD_BOX = '[class*="components_jd__"]'
+TOPTIER_JOB_DESCRIPTION = f'{TOPTIER_JD_BOX}:has(p:text-is("Job Description"))'
+TOPTIER_QUICK_APPLY_BUTTON = 'button:has-text("Quick apply")'
+TOPTIER_APPLIED = 'button:disabled:has-text("Quick apply"):has(.translate-y-0:has-text("Applied"))'
+TOPTIER_COMPANY_SITE_BUTTON = 'button:has-text("Apply on company site")'
 # Apply chat panel
 CHATBOT_DRAWER = 'div[class*="chatbot_Drawer"]'
 BOT_MESSAGE = 'div[class*="botMsg"]'
@@ -97,7 +98,8 @@ SUCCESS_TEXT = "successfully applied|applied successfully"
 SAVE_APPLY_PATH = "/myapply/saveApply"
 APPLIED_BANNER = 'Applied to "{title}"'
 # Session and challenges
-LOGGED_IN_MARKER = 'div.nI-gNb-drawer, a[href*="/mnjuser/profile"]'
+# The header's menu icon: shown when logged in on classic Naukri and on TopTier, absent when not.
+LOGGED_IN_MARKER = ".nI-gNb-drawer__icon"
 # Visible challenges only: the invisible reCAPTCHA badge sits on most pages and must not match.
 CAPTCHA_MARKER = (
     'iframe[src*="recaptcha"][src*="bframe"]:visible, '
@@ -111,7 +113,7 @@ OTP_INPUT = (
 )
 # Page regions with third-party job text; detect_block strips them before phrase matching, so a
 # description that mentions captcha/KYC/rate limits cannot halt the run.
-CHALLENGE_TEXT_EXCLUDE = f"{JOB_DESCRIPTION}, {CARD}"
+CHALLENGE_TEXT_EXCLUDE = f"{JOB_DESCRIPTION}, {TOPTIER_JD_BOX}, {CARD}"
 # The apply-success message, matched only outside those regions: a description that says
 # "candidates who successfully applied will hear back" must never count as our own success.
 SUCCESS_MARKER = (
@@ -120,24 +122,25 @@ SUCCESS_MARKER = (
 )
 
 SEARCH_SELECTORS = {
-    "card": CARD,
-    "card title": f"{CARD} {CARD_TITLE}",
-    "card company": f"{CARD} {CARD_COMPANY}",
-    "card experience": f"{CARD} {CARD_EXPERIENCE}",
-    "card salary": f"{CARD} {CARD_SALARY}",
-    "card location": f"{CARD} {CARD_LOCATION}",
+    # Results are read from the page's search data, not its markup; only the session shows here.
     "logged-in marker": LOGGED_IN_MARKER,
 }
 JOB_SELECTORS = {
-    "apply button": APPLY_BUTTON,
-    "company-site button": COMPANY_SITE_BUTTON,
-    "already-applied marker": ALREADY_APPLIED,
-    "job description": JOB_DESCRIPTION,
+    "classic apply button": APPLY_BUTTON,
+    "classic company-site button": COMPANY_SITE_BUTTON,
+    "classic already-applied marker": ALREADY_APPLIED,
+    "classic job description": JOB_DESCRIPTION,
+    "TopTier quick apply button": TOPTIER_QUICK_APPLY_BUTTON,
+    "TopTier company-site button": TOPTIER_COMPANY_SITE_BUTTON,
+    "TopTier applied marker": TOPTIER_APPLIED,
+    "TopTier job description": TOPTIER_JOB_DESCRIPTION,
 }
 # Opening Naukri's apply can send the application at once, so `inspect` never opens it.
 APPLY_FORM_SELECTORS: dict[str, str] = {}
 
 _JOB_ID = re.compile(r"/job-listings-[^/]*?-(\d{6,})/?$")
+# The search page loads its results from this API; the bot reads that response, never calls it.
+SEARCH_DATA_PATH = "/jobapi/v3/search"
 _EMPLOYMENT = re.compile(r"Employment Type\s*:?\s*([^\n]+)", re.I)
 _CAPTCHA_PHRASES = (
     "verify you are human",
@@ -169,6 +172,64 @@ def job_id_from_url(url: str) -> str | None:
         return None
     match = _JOB_ID.search(urlparse(url).path)
     return match.group(1) if match else None
+
+
+def is_search_data_url(url: str) -> bool:
+    """True only for Naukri's own search-results API, the request a results page makes as it
+    loads."""
+    return is_naukri_url(url) and urlparse(url).path == SEARCH_DATA_PATH
+
+
+def job_cards_from_search_data(data: object, page_url: str) -> list[JobCard]:
+    """Job cards from a search-results response; jobs without a usable Naukri link are dropped."""
+    if not isinstance(data, dict) or not isinstance(data.get("jobDetails"), list):
+        raise PageLayoutChanged("search data has no job list")
+    cards = (_job_card_from_search_job(job, page_url) for job in data["jobDetails"])
+    return [card for card in cards if card is not None]
+
+
+def _job_card_from_search_job(job: object, page_url: str) -> JobCard | None:
+    if not isinstance(job, dict):
+        logger.debug("search data: skipped an entry that is not a job")
+        return None
+    job_id = _clean_text(job.get("jobId"))
+    path = job.get("jdURL")
+    title = _clean_text(job.get("title"))
+    if not job_id or not title or not isinstance(path, str):
+        logger.debug("search data: skipped a job without an id, title or link")
+        return None
+    url = urljoin(page_url, path.strip())
+    # job_id_from_url is None off Naukri, so this also refuses foreign links.
+    if job_id_from_url(url) != job_id:
+        logger.debug(
+            "search data: skipped job %s; its link is off Naukri or names another job", job_id
+        )
+        return None
+    labels = _placeholder_labels(job.get("placeholders"))
+    return JobCard(
+        portal_job_id=job_id,
+        url=url,
+        title=title,
+        company=_clean_text(job.get("companyName")),
+        location=labels.get("location", ""),
+        experience_text=labels.get("experience", ""),
+        salary_text=labels.get("salary", ""),
+    )
+
+
+def _placeholder_labels(placeholders: object) -> dict[str, str]:
+    """The typed card labels (experience, salary, location), first label of each type."""
+    if not isinstance(placeholders, list):
+        return {}
+    labels: dict[str, str] = {}
+    for item in placeholders:
+        if isinstance(item, dict) and isinstance(item.get("type"), str):
+            labels.setdefault(item["type"], _clean_text(item.get("label")))
+    return labels
+
+
+def _clean_text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
 
 
 def paged_url(url: str, page_number: int) -> str:
@@ -345,12 +406,6 @@ async def _is_checked_as(box: Locator, ticked: bool) -> bool:
     return await box.is_checked() == ticked
 
 
-async def _text(locator: Locator) -> str:
-    if await locator.count() == 0:
-        return ""
-    return " ".join((await locator.first.inner_text()).split())
-
-
 class NaukriPortal:
     name = "naukri"
     login_url = LOGIN_URL
@@ -432,48 +487,40 @@ class NaukriPortal:
     async def search(self, page: Page, url: str, max_pages: int) -> list[JobCard]:
         found: dict[str, JobCard] = {}
         for number in range(1, max_pages + 1):
-            await self._goto(page, paged_url(url, number))
+            page_url = paged_url(url, number)
             try:
-                await page.locator(CARD).first.wait_for(timeout=self._timeout_ms)
+                cards = await self._read_search_page(page, page_url)
             except PlaywrightTimeoutError:
+                if number == 1:
+                    raise PageLayoutChanged(f"search data not found on {page_url}") from None
+                logger.debug("search data: none on page %d; paging ends", number)
                 break
-            fresh = [c for c in await self._read_cards(page) if c.portal_job_id not in found]
+            fresh = [c for c in cards if c.portal_job_id not in found]
             if not fresh:
                 break
             found.update((c.portal_job_id, c) for c in fresh)
             await self._pause(2.0, 5.0)
         return list(found.values())
 
-    async def _read_cards(self, page: Page) -> list[JobCard]:
-        cards = []
-        for element in await page.locator(CARD).all():
-            job_id = await element.get_attribute("data-job-id")
-            title_link = element.locator(CARD_TITLE)
-            href = (
-                await title_link.first.get_attribute("href") if await title_link.count() else None
-            )
-            if not job_id or not href:
-                continue
-            url = urljoin(page.url, href)
-            if not is_naukri_url(url):
-                continue
-            cards.append(
-                JobCard(
-                    portal_job_id=job_id,
-                    url=url,
-                    title=await _text(title_link),
-                    company=await _text(element.locator(CARD_COMPANY)),
-                    location=await _text(element.locator(CARD_LOCATION)),
-                    experience_text=await _text(element.locator(CARD_EXPERIENCE)),
-                    salary_text=await _text(element.locator(CARD_SALARY)),
-                )
-            )
-        return cards
+    async def _read_search_page(self, page: Page, url: str) -> list[JobCard]:
+        """Open a results page and read its jobs from the search data the page itself loads."""
+        async with page.expect_response(
+            lambda response: is_search_data_url(response.url), timeout=self._timeout_ms
+        ) as search_data:
+            await self._goto(page, url)
+        response = await search_data.value
+        if response.status != 200:
+            raise PageLayoutChanged(f"search data request failed with status {response.status}")
+        try:
+            data = await response.json()
+        except (PlaywrightError, ValueError) as exc:
+            raise PageLayoutChanged("search data is not readable JSON") from exc
+        return job_cards_from_search_data(data, page.url)
 
     async def get_job(self, page: Page, card: JobCard) -> JobDetail:
         self._job_title = card.title
         await self._goto(page, card.url)
-        description_box = page.locator(JOB_DESCRIPTION)
+        description_box = page.locator(f"{JOB_DESCRIPTION}, {TOPTIER_JOB_DESCRIPTION}")
         if await description_box.count() == 0:
             raise PageLayoutChanged(f"job description not found on {card.url}")
         description = (await description_box.first.inner_text()).strip()
@@ -491,11 +538,24 @@ class NaukriPortal:
             return ApplyType.EXTERNAL
         if await page.locator(APPLY_BUTTON).count():
             return ApplyType.EASY
+        return await self._toptier_apply_type(page)
+
+    async def _toptier_apply_type(self, page: Page) -> ApplyType:
+        if await page.locator(TOPTIER_APPLIED).count():
+            return ApplyType.ALREADY_APPLIED
+        if await page.locator(TOPTIER_COMPANY_SITE_BUTTON).count():
+            return ApplyType.EXTERNAL
+        quick_apply = page.locator(TOPTIER_QUICK_APPLY_BUTTON)
+        if await quick_apply.count() and await quick_apply.first.is_enabled():
+            return ApplyType.EASY
         return ApplyType.UNAVAILABLE
 
     async def start_apply(self, page: Page) -> ApplyStartOutcome:
         button = page.locator(APPLY_BUTTON)
         if await button.count() == 0:
+            if await page.locator(TOPTIER_QUICK_APPLY_BUTTON).count():
+                # What a TopTier Quick apply click does is not yet known; never click it blind.
+                raise PageLayoutChanged("TopTier Quick apply is not supported yet")
             raise PageLayoutChanged("apply button not found")
         await self._pause(1.0, 2.5)
         await button.first.click()
