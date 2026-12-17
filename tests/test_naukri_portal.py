@@ -1492,3 +1492,56 @@ async def test_submit_application_does_nothing_on_naukri(page: Page) -> None:
     assert await page.evaluate("window.clicked") is None
     assert not NaukriPortal.can_inspect_apply_form
     assert NaukriPortal.apply_form_selectors == {}
+
+
+@pytest.mark.parametrize(
+    ("fixture", "apply_type"),
+    [
+        ("toptier_job_quick_apply.html", ApplyType.EASY),
+        ("toptier_job_applied.html", ApplyType.ALREADY_APPLIED),
+        ("toptier_job_quick_apply_disabled.html", ApplyType.UNAVAILABLE),
+        ("toptier_job_company_site.html", ApplyType.EXTERNAL),
+        ("toptier_job_apply_attempted.html", ApplyType.EXTERNAL),
+    ],
+)
+async def test_toptier_job_page_reads_the_description_and_apply_state(
+    page: Page, fixture: str, apply_type: ApplyType
+) -> None:
+    await serve(page, {"/toptier": fixture})
+    detail = await portal().get_job(page, card("/toptier"))
+    assert detail.apply_type is apply_type
+    assert "payment APIs" in detail.description
+    assert "flexible hours" not in detail.description
+    assert detail.employment_text == ""
+
+
+async def test_toptier_quick_apply_is_never_clicked(page: Page) -> None:
+    await serve(page, {"/toptier": "toptier_job_quick_apply.html"})
+    clicks: list[str] = []
+
+    def record_click(tag: str) -> None:
+        clicks.append(tag)
+
+    await page.expose_function("recordClick", record_click)
+    await page.add_init_script(
+        "document.addEventListener("
+        "'click', (event) => window.recordClick(event.target.tagName), true)"
+    )
+    naukri = portal()
+    await naukri.get_job(page, card("/toptier"))
+    with pytest.raises(PageLayoutChanged, match="TopTier Quick apply is not supported yet"):
+        await naukri.start_apply(page)
+    assert clicks == []
+
+
+SHOW_CHALLENGE_WORDS_IN_JD = """() => {
+    document.querySelector('[class*="components_jd__"] div').textContent =
+        'Users must complete the captcha and verify you are human. Verify your account (KYC).';
+}"""
+
+
+async def test_toptier_job_text_about_challenges_does_not_block(page: Page) -> None:
+    await serve(page, {"/toptier": "toptier_job_quick_apply.html"})
+    await page.goto(f"{BASE}/toptier")
+    await page.evaluate(SHOW_CHALLENGE_WORDS_IN_JD)
+    assert await portal().detect_block(page) is None

@@ -66,6 +66,12 @@ APPLY_BUTTON = "button#apply-button"
 COMPANY_SITE_BUTTON = "button#company-site-button"
 ALREADY_APPLIED = "#already-applied"
 JOB_DESCRIPTION = '[class*="job-desc-container"]'
+# TopTier job page. One apply button stacks its labels; the shown one carries translate-y-0.
+TOPTIER_JD_BOX = '[class*="components_jd__"]'
+TOPTIER_JOB_DESCRIPTION = f'{TOPTIER_JD_BOX}:has(p:text-is("Job Description"))'
+TOPTIER_QUICK_APPLY_BUTTON = 'button:has-text("Quick apply")'
+TOPTIER_APPLIED = 'button:disabled:has-text("Quick apply"):has(.translate-y-0:has-text("Applied"))'
+TOPTIER_COMPANY_SITE_BUTTON = 'button:has-text("Apply on company site")'
 # Apply chat panel
 CHATBOT_DRAWER = 'div[class*="chatbot_Drawer"]'
 BOT_MESSAGE = 'div[class*="botMsg"]'
@@ -112,7 +118,7 @@ OTP_INPUT = (
 )
 # Page regions with third-party job text; detect_block strips them before phrase matching, so a
 # description that mentions captcha/KYC/rate limits cannot halt the run.
-CHALLENGE_TEXT_EXCLUDE = f"{JOB_DESCRIPTION}, {CARD}"
+CHALLENGE_TEXT_EXCLUDE = f"{JOB_DESCRIPTION}, {TOPTIER_JD_BOX}, {CARD}"
 # The apply-success message, matched only outside those regions: a description that says
 # "candidates who successfully applied will hear back" must never count as our own success.
 SUCCESS_MARKER = (
@@ -519,7 +525,7 @@ class NaukriPortal:
     async def get_job(self, page: Page, card: JobCard) -> JobDetail:
         self._job_title = card.title
         await self._goto(page, card.url)
-        description_box = page.locator(JOB_DESCRIPTION)
+        description_box = page.locator(f"{JOB_DESCRIPTION}, {TOPTIER_JOB_DESCRIPTION}")
         if await description_box.count() == 0:
             raise PageLayoutChanged(f"job description not found on {card.url}")
         description = (await description_box.first.inner_text()).strip()
@@ -537,11 +543,24 @@ class NaukriPortal:
             return ApplyType.EXTERNAL
         if await page.locator(APPLY_BUTTON).count():
             return ApplyType.EASY
+        return await self._toptier_apply_type(page)
+
+    async def _toptier_apply_type(self, page: Page) -> ApplyType:
+        if await page.locator(TOPTIER_APPLIED).count():
+            return ApplyType.ALREADY_APPLIED
+        if await page.locator(TOPTIER_COMPANY_SITE_BUTTON).count():
+            return ApplyType.EXTERNAL
+        quick_apply = page.locator(TOPTIER_QUICK_APPLY_BUTTON)
+        if await quick_apply.count() and await quick_apply.first.is_enabled():
+            return ApplyType.EASY
         return ApplyType.UNAVAILABLE
 
     async def start_apply(self, page: Page) -> ApplyStartOutcome:
         button = page.locator(APPLY_BUTTON)
         if await button.count() == 0:
+            if await page.locator(TOPTIER_QUICK_APPLY_BUTTON).count():
+                # What a TopTier Quick apply click does is not yet known; never click it blind.
+                raise PageLayoutChanged("TopTier Quick apply is not supported yet")
             raise PageLayoutChanged("apply button not found")
         await self._pause(1.0, 2.5)
         await button.first.click()
