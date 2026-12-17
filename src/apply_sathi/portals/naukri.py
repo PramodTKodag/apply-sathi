@@ -138,6 +138,8 @@ JOB_SELECTORS = {
 APPLY_FORM_SELECTORS: dict[str, str] = {}
 
 _JOB_ID = re.compile(r"/job-listings-[^/]*?-(\d{6,})/?$")
+# The search page loads its results from this API; the bot reads that response, never calls it.
+SEARCH_DATA_PATH = "/jobapi/v3/search"
 _EMPLOYMENT = re.compile(r"Employment Type\s*:?\s*([^\n]+)", re.I)
 _CAPTCHA_PHRASES = (
     "verify you are human",
@@ -169,6 +171,64 @@ def job_id_from_url(url: str) -> str | None:
         return None
     match = _JOB_ID.search(urlparse(url).path)
     return match.group(1) if match else None
+
+
+def is_search_data_url(url: str) -> bool:
+    """True only for Naukri's own search-results API, the request a results page makes as it
+    loads."""
+    return is_naukri_url(url) and urlparse(url).path == SEARCH_DATA_PATH
+
+
+def job_cards_from_search_data(data: object, page_url: str) -> list[JobCard]:
+    """Job cards from a search-results response; jobs without a usable Naukri link are dropped."""
+    if not isinstance(data, dict) or not isinstance(data.get("jobDetails"), list):
+        raise PageLayoutChanged("search data has no job list")
+    cards = (_job_card_from_search_job(job, page_url) for job in data["jobDetails"])
+    return [card for card in cards if card is not None]
+
+
+def _job_card_from_search_job(job: object, page_url: str) -> JobCard | None:
+    if not isinstance(job, dict):
+        logger.debug("search data: skipped an entry that is not a job")
+        return None
+    job_id = _clean_text(job.get("jobId"))
+    path = job.get("jdURL")
+    title = _clean_text(job.get("title"))
+    if not job_id or not title or not isinstance(path, str):
+        logger.debug("search data: skipped a job without an id, title or link")
+        return None
+    url = urljoin(page_url, path.strip())
+    # job_id_from_url is None off Naukri, so this also refuses foreign links.
+    if job_id_from_url(url) != job_id:
+        logger.debug(
+            "search data: skipped job %s; its link is off Naukri or names another job", job_id
+        )
+        return None
+    labels = _placeholder_labels(job.get("placeholders"))
+    return JobCard(
+        portal_job_id=job_id,
+        url=url,
+        title=title,
+        company=_clean_text(job.get("companyName")),
+        location=labels.get("location", ""),
+        experience_text=labels.get("experience", ""),
+        salary_text=labels.get("salary", ""),
+    )
+
+
+def _placeholder_labels(placeholders: object) -> dict[str, str]:
+    """The typed card labels (experience, salary, location), first label of each type."""
+    if not isinstance(placeholders, list):
+        return {}
+    labels: dict[str, str] = {}
+    for item in placeholders:
+        if isinstance(item, dict) and isinstance(item.get("type"), str):
+            labels.setdefault(item["type"], _clean_text(item.get("label")))
+    return labels
+
+
+def _clean_text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
 
 
 def paged_url(url: str, page_number: int) -> str:
