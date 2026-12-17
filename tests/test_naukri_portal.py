@@ -145,7 +145,10 @@ async def test_search_ignores_a_lookalike_api_response(page: Page) -> None:
     assert [c.portal_job_id for c in cards] == ["081225000101", "081225000102"]
 
 
-async def test_a_later_page_without_search_data_ends_paging(page: Page) -> None:
+async def test_a_later_page_without_search_data_ends_paging(
+    page: Page, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="apply_sathi.portals.naukri")
     await serve(
         page,
         {"/python-jobs": "search_page_1.html", "/python-jobs-2": "search_empty.html"}
@@ -153,6 +156,10 @@ async def test_a_later_page_without_search_data_ends_paging(page: Page) -> None:
     )
     cards = await portal().search(page, f"{BASE}/python-jobs", max_pages=2)
     assert [c.portal_job_id for c in cards] == ["081225000101", "081225000102"]
+    assert any(
+        "search data: none on page 2; paging ends" in record.getMessage()
+        for record in caplog.records
+    )
 
 
 async def test_a_first_page_without_search_data_is_a_layout_change(page: Page) -> None:

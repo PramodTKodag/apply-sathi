@@ -493,6 +493,7 @@ class NaukriPortal:
             except PlaywrightTimeoutError:
                 if number == 1:
                     raise PageLayoutChanged(f"search data not found on {page_url}") from None
+                logger.debug("search data: none on page %d; paging ends", number)
                 break
             fresh = [c for c in cards if c.portal_job_id not in found]
             if not fresh:
