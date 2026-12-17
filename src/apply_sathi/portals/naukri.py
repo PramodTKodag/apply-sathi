@@ -56,11 +56,6 @@ SALARY_BANDS = (
 
 # Search results
 CARD = "div.srp-jobtuple-wrapper[data-job-id]"
-CARD_TITLE = "a.title"
-CARD_COMPANY = "a.comp-name"
-CARD_EXPERIENCE = "span.expwdth"
-CARD_SALARY = "span.sal-wrap span"
-CARD_LOCATION = "span.locWdth"
 # Job page
 APPLY_BUTTON = "button#apply-button"
 COMPANY_SITE_BUTTON = "button#company-site-button"
@@ -127,19 +122,18 @@ SUCCESS_MARKER = (
 )
 
 SEARCH_SELECTORS = {
-    "card": CARD,
-    "card title": f"{CARD} {CARD_TITLE}",
-    "card company": f"{CARD} {CARD_COMPANY}",
-    "card experience": f"{CARD} {CARD_EXPERIENCE}",
-    "card salary": f"{CARD} {CARD_SALARY}",
-    "card location": f"{CARD} {CARD_LOCATION}",
+    # Results are read from the page's search data, not its markup; only the session shows here.
     "logged-in marker": LOGGED_IN_MARKER,
 }
 JOB_SELECTORS = {
-    "apply button": APPLY_BUTTON,
-    "company-site button": COMPANY_SITE_BUTTON,
-    "already-applied marker": ALREADY_APPLIED,
-    "job description": JOB_DESCRIPTION,
+    "classic apply button": APPLY_BUTTON,
+    "classic company-site button": COMPANY_SITE_BUTTON,
+    "classic already-applied marker": ALREADY_APPLIED,
+    "classic job description": JOB_DESCRIPTION,
+    "TopTier quick apply button": TOPTIER_QUICK_APPLY_BUTTON,
+    "TopTier company-site button": TOPTIER_COMPANY_SITE_BUTTON,
+    "TopTier applied marker": TOPTIER_APPLIED,
+    "TopTier job description": TOPTIER_JOB_DESCRIPTION,
 }
 # Opening Naukri's apply can send the application at once, so `inspect` never opens it.
 APPLY_FORM_SELECTORS: dict[str, str] = {}
