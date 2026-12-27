@@ -1,17 +1,30 @@
 """`apply-sathi inspect`: check a portal's selectors on the live site and save HTML snapshots."""
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
 
 from apply_sathi.browser import ensure_private_dir
-from apply_sathi.portals.base import ApplyType, JobPortal, PageLayoutChanged, PortalBlocked
+from apply_sathi.portals.base import (
+    ApplyType,
+    JobCard,
+    JobPortal,
+    PageLayoutChanged,
+    PortalBlocked,
+)
 
 BLANK_PAGE = "about:blank"
 _INSPECTION_FAILURES = (PortalBlocked, PageLayoutChanged, PlaywrightError)
+_CARD_FIELDS: dict[str, Callable[[JobCard], str]] = {
+    "title": lambda card: card.title,
+    "company": lambda card: card.company,
+    "location": lambda card: card.location,
+    "experience": lambda card: card.experience_text,
+    "salary": lambda card: card.salary_text,
+}
 
 
 async def count_selectors(page: Page, selectors: Mapping[str, str]) -> dict[str, int]:
@@ -23,6 +36,14 @@ def _format_counts(title: str, counts: Mapping[str, int]) -> list[str]:
     for label, count in counts.items():
         lines.append(f"  {'ok     ' if count else 'MISSING'} {label} ({count})")
     return lines
+
+
+def _card_fields_line(cards: list[JobCard]) -> str:
+    filled = ", ".join(
+        f"{name} {sum(1 for card in cards if read(card))}/{len(cards)}"
+        for name, read in _CARD_FIELDS.items()
+    )
+    return f"  card fields filled: {filled}"
 
 
 def _write_private_html(directory: Path, label: str, html: str) -> Path:
@@ -63,6 +84,8 @@ async def inspect_portal(
         ]
     lines = _format_counts("Search page", await count_selectors(page, portal.search_selectors))
     lines.append(f"  job cards read: {len(cards)}")
+    if cards:
+        lines.append(_card_fields_line(cards))
     lines += await _snapshot_lines(page, snapshot_dir, f"{portal.name}-search")
     if not cards:
         return lines

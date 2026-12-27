@@ -12,7 +12,7 @@ from apply_sathi.portals.internshala import InternshalaPortal
 from apply_sathi.portals.naukri import NaukriPortal
 from test_internshala_portal import serve as serve_internshala
 from test_internshala_portal import serve_apply_flow
-from test_naukri_portal import no_sleep, serve
+from test_naukri_portal import SEARCH_DATA_ROUTES, no_sleep, serve
 
 BASE = "https://www.naukri.com"
 
@@ -47,16 +47,22 @@ async def test_inspect_reports_selectors_and_saves_private_snapshots(
             "/python-jobs": "search_page_1.html",
             easy_path: "job_easy.html",
             direct_path: "job_direct.html",
-        },
+        }
+        | SEARCH_DATA_ROUTES,
     )
     portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
     lines = await inspect_portal(
         browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snapshots"
     )
     report = "\n".join(lines)
-    assert "ok      card (3)" in report
+    assert "ok      logged-in marker (1)" in report
     assert "job cards read: 2" in report
-    assert "ok      apply button (1)" in report
+    assert (
+        "card fields filled: title 2/2, company 2/2, location 2/2, experience 2/2, salary 2/2"
+        in report
+    )
+    assert "ok      classic apply button (1)" in report
+    assert "MISSING TopTier quick apply button (0)" in report
     assert "apply type: easy" in report
     snapshots = sorted((tmp_path / "snapshots").iterdir())
     assert [p.name.split("-", 2)[-1] for p in snapshots] == [
@@ -100,15 +106,40 @@ async def test_inspect_reports_a_missing_job_description_with_counts(
     await serve(
         browser_page,
         {"/python-jobs": "search_page_1.html", "/missing": "search_empty.html"}
-        | {easy_path: "search_empty.html"},
+        | {easy_path: "search_empty.html"}
+        | SEARCH_DATA_ROUTES,
     )
     portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
     lines = await inspect_portal(browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snap")
     report = "\n".join(lines)
     assert "Job page failed: PageLayoutChanged: job description not found" in report
-    assert "MISSING apply button (0)" in report
+    assert "MISSING classic apply button (0)" in report
     names = sorted(p.name.split("-", 2)[-1] for p in (tmp_path / "snap").iterdir())
     assert names == ["naukri-job.html", "naukri-search.html"]
+
+
+async def test_inspect_reports_a_toptier_search_and_job_page(
+    browser_page: Page, tmp_path: Path
+) -> None:
+    job_path = "/job-listings-principal-engineer-umbrella-labs-pune-10-to-15-years-171226000201"
+    await serve(
+        browser_page,
+        {"/python-jobs": "toptier_search.html", job_path: "toptier_job_quick_apply.html"}
+        | SEARCH_DATA_ROUTES,
+    )
+    portal = NaukriPortal(sleep=no_sleep, wait_timeout_ms=1_000)
+    lines = await inspect_portal(browser_page, portal, f"{BASE}/python-jobs", tmp_path / "snap")
+    report = "\n".join(lines)
+    assert "job cards read: 2" in report
+    assert (
+        "card fields filled: title 2/2, company 2/2, location 2/2, experience 2/2, salary 1/2"
+        in report
+    )
+    assert "ok      TopTier quick apply button (1)" in report
+    assert "ok      TopTier job description (1)" in report
+    assert "MISSING TopTier applied marker (0)" in report
+    assert "apply type: easy" in report
+    assert not any(line.startswith("Apply form") for line in lines)
 
 
 class LeavingPortal:
@@ -210,7 +241,10 @@ async def test_inspect_never_opens_naukris_apply(browser_page: Page, tmp_path: P
     easy_path = (
         "/job-listings-senior-backend-engineer-acme-corp-hyderabad-5-to-10-years-081225000101"
     )
-    await serve(browser_page, {"/python-jobs": "search_page_1.html", easy_path: "job_easy.html"})
+    await serve(
+        browser_page,
+        {"/python-jobs": "search_page_1.html", easy_path: "job_easy.html"} | SEARCH_DATA_ROUTES,
+    )
     clicks: list[str] = []
 
     def record_click(target_id: str) -> None:

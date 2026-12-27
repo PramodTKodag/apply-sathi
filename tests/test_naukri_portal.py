@@ -48,15 +48,31 @@ async def page() -> AsyncIterator[Page]:
 
 
 async def serve(page: Page, routes: dict[str, str]) -> None:
+    """Serve fixtures by path; a "<path>?<query>" key wins over the bare path."""
+
     async def handler(route: Route) -> None:
-        name = routes.get(urlparse(route.request.url).path)
+        url = urlparse(route.request.url)
+        name = (routes.get(f"{url.path}?{url.query}") if url.query else None) or routes.get(
+            url.path
+        )
         if name is None:
             await route.fulfill(status=404, body="not found")
             return
         body = (FIXTURES / name).read_text()
-        await route.fulfill(status=200, content_type="text/html", body=body)
+        content_type = "application/json" if name.endswith(".json") else "text/html"
+        await route.fulfill(status=200, content_type=content_type, body=body)
 
     await page.route("**/*", handler)
+
+
+# The results data each search fixture page loads, keyed as the page requests it.
+SEARCH_DATA_ROUTES = {
+    "/jobapi/v3/search?pageNo=1": "search_data_page_1.json",
+    "/jobapi/v3/search?pageNo=2": "search_data_page_2.json",
+    "/jobapi/v3/search?pageNo=empty": "search_data_empty.json",
+    "/jobapi/v3/search?pageNo=toptier": "search_data_toptier.json",
+    "/jobapi/v3/search/suggest": "search_data_lookalike.json",
+}
 
 
 def portal() -> NaukriPortal:
@@ -81,8 +97,9 @@ async def test_search_reads_pages_and_drops_foreign_links(page: Page) -> None:
         {
             "/python-jobs-in-hyderabad": "search_page_1.html",
             "/python-jobs-in-hyderabad-2": "search_page_2.html",
-            "/python-jobs-in-hyderabad-3": "search_empty.html",
-        },
+            "/python-jobs-in-hyderabad-3": "search_no_results.html",
+        }
+        | SEARCH_DATA_ROUTES,
     )
     cards = await portal().search(page, f"{BASE}/python-jobs-in-hyderabad", max_pages=3)
     assert [c.portal_job_id for c in cards] == ["081225000101", "081225000102", "081225000104"]
@@ -93,7 +110,88 @@ async def test_search_reads_pages_and_drops_foreign_links(page: Page) -> None:
         "5-10 Yrs",
     )
     assert first.salary_text == "20-30 Lacs P.A."
+    assert first.location == "Hyderabad"
     assert second.url.startswith(f"{BASE}/job-listings-lead-python-developer")
+
+
+async def test_search_reads_toptier_results_from_the_search_data(page: Page) -> None:
+    await serve(page, {"/python-jobs-in-pune": "toptier_search.html"} | SEARCH_DATA_ROUTES)
+    cards = await portal().search(page, f"{BASE}/python-jobs-in-pune", max_pages=1)
+    assert cards == [
+        JobCard(
+            portal_job_id="171226000201",
+            url=f"{BASE}/job-listings-principal-engineer-umbrella-labs-pune-10-to-15-years-171226000201",
+            title="Principal Engineer",
+            company="Umbrella Labs",
+            location="Pune",
+            experience_text="10-15 Yrs",
+            salary_text="22.5-37.5 Lacs PA",
+        ),
+        JobCard(
+            portal_job_id="171226000202",
+            url=f"{BASE}/job-listings-platform-architect-hooli-mumbai-12-to-16-years-171226000202",
+            title="Platform Architect",
+            company="Hooli",
+            location="Mumbai",
+            experience_text="12-16 Yrs",
+            salary_text="",
+        ),
+    ]
+
+
+async def test_search_ignores_a_lookalike_api_response(page: Page) -> None:
+    await serve(page, {"/python-jobs": "search_with_lookalike.html"} | SEARCH_DATA_ROUTES)
+    cards = await portal().search(page, f"{BASE}/python-jobs", max_pages=1)
+    assert [c.portal_job_id for c in cards] == ["081225000101", "081225000102"]
+
+
+async def test_a_later_page_without_search_data_ends_paging(
+    page: Page, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="apply_sathi.portals.naukri")
+    await serve(
+        page,
+        {"/python-jobs": "search_page_1.html", "/python-jobs-2": "search_empty.html"}
+        | SEARCH_DATA_ROUTES,
+    )
+    cards = await portal().search(page, f"{BASE}/python-jobs", max_pages=2)
+    assert [c.portal_job_id for c in cards] == ["081225000101", "081225000102"]
+    assert any(
+        "search data: none on page 2; paging ends" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+async def test_a_first_page_without_search_data_is_a_layout_change(page: Page) -> None:
+    await serve(page, {"/python-jobs": "search_empty.html"} | SEARCH_DATA_ROUTES)
+    with pytest.raises(PageLayoutChanged, match="search data not found on"):
+        await portal().search(page, f"{BASE}/python-jobs", max_pages=2)
+
+
+async def answer_search_data_with(page: Page, status: int, body: str) -> None:
+    """Replace the search data route; Playwright runs the newest matching route first."""
+
+    async def handler(route: Route) -> None:
+        await route.fulfill(status=status, content_type="application/json", body=body)
+
+    await page.route(re.compile(r"/jobapi/v3/search\?"), handler)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (500, "{}", "search data request failed with status 500"),
+        (200, "<html>not json</html>", "search data is not readable JSON"),
+        (200, '{"jobs": []}', "search data has no job list"),
+    ],
+)
+async def test_unusable_search_data_is_a_layout_change(
+    page: Page, status: int, body: str, message: str
+) -> None:
+    await serve(page, {"/python-jobs": "search_page_1.html"} | SEARCH_DATA_ROUTES)
+    await answer_search_data_with(page, status, body)
+    with pytest.raises(PageLayoutChanged, match=message):
+        await portal().search(page, f"{BASE}/python-jobs", max_pages=1)
 
 
 async def test_get_job_reads_description_and_apply_type(page: Page) -> None:
@@ -1081,12 +1179,19 @@ async def test_job_text_about_challenges_does_not_block(page: Page) -> None:
     assert await naukri.detect_block(page) is None
 
 
-async def test_is_logged_in(page: Page) -> None:
-    await serve(page, {"/mnjuser/homepage": "search_page_1.html"})
-    assert await portal().is_logged_in(page)
-    await page.unroute("**/*")
-    await serve(page, {"/mnjuser/homepage": "login.html"})
-    assert not await portal().is_logged_in(page)
+@pytest.mark.parametrize(
+    ("fixture", "logged_in"),
+    [
+        ("search_page_1.html", True),
+        ("toptier_home.html", True),
+        ("login.html", False),
+        ("search_empty.html", False),
+    ],
+    ids=["classic header", "toptier header", "login form", "no header"],
+)
+async def test_is_logged_in(page: Page, fixture: str, logged_in: bool) -> None:
+    await serve(page, {"/mnjuser/homepage": fixture})
+    assert await portal().is_logged_in(page) is logged_in
 
 
 async def test_abandon_apply_leaves_the_page(page: Page) -> None:
@@ -1394,3 +1499,56 @@ async def test_submit_application_does_nothing_on_naukri(page: Page) -> None:
     assert await page.evaluate("window.clicked") is None
     assert not NaukriPortal.can_inspect_apply_form
     assert NaukriPortal.apply_form_selectors == {}
+
+
+@pytest.mark.parametrize(
+    ("fixture", "apply_type"),
+    [
+        ("toptier_job_quick_apply.html", ApplyType.EASY),
+        ("toptier_job_applied.html", ApplyType.ALREADY_APPLIED),
+        ("toptier_job_quick_apply_disabled.html", ApplyType.UNAVAILABLE),
+        ("toptier_job_company_site.html", ApplyType.EXTERNAL),
+        ("toptier_job_apply_attempted.html", ApplyType.EXTERNAL),
+    ],
+)
+async def test_toptier_job_page_reads_the_description_and_apply_state(
+    page: Page, fixture: str, apply_type: ApplyType
+) -> None:
+    await serve(page, {"/toptier": fixture})
+    detail = await portal().get_job(page, card("/toptier"))
+    assert detail.apply_type is apply_type
+    assert "payment APIs" in detail.description
+    assert "flexible hours" not in detail.description
+    assert detail.employment_text == ""
+
+
+async def test_toptier_quick_apply_is_never_clicked(page: Page) -> None:
+    await serve(page, {"/toptier": "toptier_job_quick_apply.html"})
+    clicks: list[str] = []
+
+    def record_click(tag: str) -> None:
+        clicks.append(tag)
+
+    await page.expose_function("recordClick", record_click)
+    await page.add_init_script(
+        "document.addEventListener("
+        "'click', (event) => window.recordClick(event.target.tagName), true)"
+    )
+    naukri = portal()
+    await naukri.get_job(page, card("/toptier"))
+    with pytest.raises(PageLayoutChanged, match="TopTier Quick apply is not supported yet"):
+        await naukri.start_apply(page)
+    assert clicks == []
+
+
+SHOW_CHALLENGE_WORDS_IN_JD = """() => {
+    document.querySelector('[class*="components_jd__"] div').textContent =
+        'Users must complete the captcha and verify you are human. Verify your account (KYC).';
+}"""
+
+
+async def test_toptier_job_text_about_challenges_does_not_block(page: Page) -> None:
+    await serve(page, {"/toptier": "toptier_job_quick_apply.html"})
+    await page.goto(f"{BASE}/toptier")
+    await page.evaluate(SHOW_CHALLENGE_WORDS_IN_JD)
+    assert await portal().detect_block(page) is None

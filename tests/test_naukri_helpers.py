@@ -1,14 +1,19 @@
+import logging
+
 import pytest
 
-from apply_sathi.portals.base import BlockKind
+from apply_sathi.portals.base import BlockKind, JobCard, PageLayoutChanged
 from apply_sathi.portals.naukri import (
     CARD,
     CHALLENGE_TEXT_EXCLUDE,
     JOB_DESCRIPTION,
+    SEARCH_DATA_PATH,
     NaukriPortal,
     classify_block,
     employment_text_from,
     is_naukri_url,
+    is_search_data_url,
+    job_cards_from_search_data,
     job_id_from_url,
     paged_url,
     with_salary_bands,
@@ -194,3 +199,125 @@ def test_search_url_problems_report_any_case_ctc_filter_with_its_index() -> None
 
 def test_search_url_problems_are_empty_for_clean_urls() -> None:
     assert NaukriPortal().search_url_problems([SEARCH_URL, SEARCH_URL + "?k=python"]) == []
+
+
+# ---- search-results data -----------------------------------------------------------------
+
+SEARCH_PAGE = "https://www.naukri.com/python-jobs-in-pune"
+
+
+def search_job(**overrides: object) -> dict[str, object]:
+    job: dict[str, object] = {
+        "jobId": "171226000201",
+        "title": "Principal Engineer",
+        "companyName": "Umbrella Labs",
+        "jdURL": "/job-listings-principal-engineer-umbrella-labs-pune-10-to-15-years-171226000201",
+        "placeholders": [
+            {"type": "experience", "label": "10-15 Yrs"},
+            {"type": "salary", "label": "22.5-37.5 Lacs PA"},
+            {"type": "location", "label": "Pune"},
+        ],
+    }
+    return job | overrides
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://www.naukri.com{SEARCH_DATA_PATH}?noOfResults=20&keyword=python",
+        f"https://www.naukri.com{SEARCH_DATA_PATH}",
+    ],
+)
+def test_is_search_data_url_accepts_naukris_search_api(url: str) -> None:
+    assert is_search_data_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://evil.example.com{SEARCH_DATA_PATH}",
+        f"https://www.naukri.com.evil.example.com{SEARCH_DATA_PATH}",
+        f"http://www.naukri.com{SEARCH_DATA_PATH}",
+        f"https://www.naukri.com{SEARCH_DATA_PATH}/suggest",
+        f"https://www.naukri.com{SEARCH_DATA_PATH}x",
+        "https://www.naukri.com/python-jobs",
+    ],
+)
+def test_is_search_data_url_rejects_lookalikes(url: str) -> None:
+    assert not is_search_data_url(url)
+
+
+def test_job_cards_from_search_data_maps_every_field() -> None:
+    cards = job_cards_from_search_data({"jobDetails": [search_job()]}, SEARCH_PAGE)
+    assert cards == [
+        JobCard(
+            portal_job_id="171226000201",
+            url="https://www.naukri.com/job-listings-principal-engineer-umbrella-labs-pune-10-to-15-years-171226000201",
+            title="Principal Engineer",
+            company="Umbrella Labs",
+            location="Pune",
+            experience_text="10-15 Yrs",
+            salary_text="22.5-37.5 Lacs PA",
+        )
+    ]
+
+
+def test_job_cards_from_search_data_collapses_whitespace() -> None:
+    job = search_job(title="  Principal \n Engineer ", companyName=" Umbrella\tLabs ")
+    [card] = job_cards_from_search_data({"jobDetails": [job]}, SEARCH_PAGE)
+    assert (card.title, card.company) == ("Principal Engineer", "Umbrella Labs")
+
+
+def test_missing_placeholders_and_company_read_as_empty() -> None:
+    job = search_job(placeholders=None)
+    del job["companyName"]
+    [card] = job_cards_from_search_data({"jobDetails": [job]}, SEARCH_PAGE)
+    assert (card.company, card.location, card.experience_text, card.salary_text) == ("", "", "", "")
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        search_job(jdURL="https://evil.example.com/job-listings-phish-171226000201"),
+        search_job(jdURL="http://www.naukri.com/job-listings-x-171226000201"),
+        search_job(jobId="171226000999"),
+        search_job(jobId=""),
+        search_job(jobId=None),
+        search_job(title="   "),
+        search_job(jdURL=None),
+        "not a job",
+    ],
+    ids=[
+        "off-site link",
+        "plain http link",
+        "id not in link",
+        "empty id",
+        "no id",
+        "blank title",
+        "no link",
+        "not an object",
+    ],
+)
+def test_unusable_jobs_are_dropped_with_a_debug_log(
+    job: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="apply_sathi.portals.naukri")
+    data = {
+        "jobDetails": [
+            job,
+            search_job(jobId="171226000202", jdURL="/job-listings-x-171226000202"),
+        ]
+    }
+    cards = job_cards_from_search_data(data, SEARCH_PAGE)
+    assert [c.portal_job_id for c in cards] == ["171226000202"]
+    assert any("search data: skipped" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("data", [None, [], {"jobs": []}, {"jobDetails": {}}, "text"])
+def test_search_data_without_a_job_list_is_a_layout_change(data: object) -> None:
+    with pytest.raises(PageLayoutChanged, match="search data has no job list"):
+        job_cards_from_search_data(data, SEARCH_PAGE)
+
+
+def test_empty_job_list_reads_as_no_cards() -> None:
+    assert job_cards_from_search_data({"noOfJobs": 0, "jobDetails": []}, SEARCH_PAGE) == []
