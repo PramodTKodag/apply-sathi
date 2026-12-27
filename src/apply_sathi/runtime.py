@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 
+import httpx
 from playwright.async_api import Error as PlaywrightError
 from telegram.error import InvalidToken, TelegramError
 from telegram.ext import Application
@@ -20,8 +21,20 @@ from apply_sathi.browser import (
     prune_old_files,
     save_failure_screenshot,
 )
-from apply_sathi.claude.backend import ClaudeError, ClaudeTransient, ClaudeUsageLimited
-from apply_sathi.claude.factory import CallCappedBackend, build_backend, verify_backend
+from apply_sathi.chatgpt.backend import ChatGPTBackend
+from apply_sathi.chatgpt.fallback import ChatGPTWithFallback
+from apply_sathi.claude.backend import (
+    ClaudeBackend,
+    ClaudeError,
+    ClaudeTransient,
+    ClaudeUsageLimited,
+)
+from apply_sathi.claude.factory import (
+    CallCappedBackend,
+    build_backend,
+    build_claude_code,
+    verify_backend,
+)
 from apply_sathi.config import AppConfig, dry_run_problems, run_readiness_problems
 from apply_sathi.daemon import Daemon, failure_name, interrupted_apply_notice
 from apply_sathi.keychain import (
@@ -87,7 +100,10 @@ def status_lines(config: AppConfig, store: Store) -> list[str]:
     for status in (JobStatus.PENDING_APPROVAL, JobStatus.APPROVED, JobStatus.NEEDS_HUMAN):
         lines.append(f"{STATUS_LABELS[status].capitalize()}: {len(store.jobs_with_status(status))}")
     lines.append(f"Telegram linked: {'yes' if linked_chat(store) else 'no'}")
-    lines.append(f"Claude: {CLAUDE_BACKEND_NAMES[config.search.claude.backend]}")
+    if config.ai.provider == "chatgpt":
+        lines.append(f"AI: ChatGPT ({config.ai.chatgpt_model}), fallback: Claude Code")
+    else:
+        lines.append(f"Claude: {CLAUDE_BACKEND_NAMES[config.search.claude.backend]}")
     installed = plist_path(Path.home()).exists()
     lines.append(f"Background service: {'installed' if installed else 'not installed'}")
     return lines
@@ -95,7 +111,7 @@ def status_lines(config: AppConfig, store: Store) -> list[str]:
 
 def claude_secret_name(config: AppConfig) -> SecretName | None:
     """The Keychain secret the Claude backend needs; None when it uses the Claude Code login."""
-    if config.search.claude.backend == "anthropic_api":
+    if config.ai.provider == "claude" and config.search.claude.backend == "anthropic_api":
         return SecretName.ANTHROPIC_API_KEY
     return None
 
@@ -134,6 +150,31 @@ def _screenshot_dir(config: AppConfig) -> Path:
     return config.data_dir / "logs" / "screenshots"
 
 
+def _build_ai(
+    config: AppConfig, secrets: SecretStore, store: Store, *, persist_fallback: bool = False
+) -> ClaudeBackend:
+    settings = config.search.claude
+    limit = settings.max_calls_per_day
+
+    def today() -> date:
+        return local_today(config)
+
+    if config.ai.provider == "claude":
+        return CallCappedBackend(build_backend(config, secrets, os.environ), store, limit, today)
+    fallback = CallCappedBackend(build_claude_code(config, os.environ), store, limit, today)
+    primary = ChatGPTBackend(
+        config.chatgpt_credentials,
+        config.ai.chatgpt_model,
+        settings.timeout_seconds,
+        httpx.AsyncClient(timeout=settings.timeout_seconds, trust_env=False),
+    )
+    return ChatGPTWithFallback(
+        CallCappedBackend(primary, store, limit, today, counter="chatgpt_calls"),
+        fallback,
+        store if persist_fallback else None,
+    )
+
+
 async def check_report(config: AppConfig, secrets: SecretStore) -> tuple[list[str], bool]:
     """Everything `run` needs, checked once, including one tiny Claude call and portal login."""
     store = open_store(config)
@@ -143,17 +184,14 @@ async def check_report(config: AppConfig, secrets: SecretStore) -> tuple[list[st
         claude_secret = claude_secret_name(config)
         if claude_secret is not None and not secrets.has(claude_secret):
             return lines, False
-        backend = CallCappedBackend(
-            build_backend(config, secrets, os.environ),
-            store,
-            config.search.claude.max_calls_per_day,
-            lambda: local_today(config),
-        )
+        backend = _build_ai(config, secrets, store)
         try:
             await verify_backend(backend, config.search.claude.first_pass_model)
-            lines.append(f"ok      Claude backend {config.search.claude.backend}")
+            lines.append(f"ok      AI backend {backend.name}")
+            if isinstance(backend, ChatGPTWithFallback) and backend.fallback_notice:
+                lines.append(f"WARNING {backend.fallback_notice}")
         except ClaudeError as exc:
-            lines.append(f"FAILED  Claude backend {config.search.claude.backend}: {exc}")
+            lines.append(f"FAILED  AI backend {backend.name}: {exc}")
             problems.append("claude")
         finally:
             await backend.close()
@@ -198,13 +236,10 @@ async def run_service(
             claude_secret = claude_secret_name(config)
             if claude_secret is not None:
                 redactor.add_secret(secrets.get(claude_secret))
-            raw_backend = build_backend(config, secrets, os.environ)
+            backend = _build_ai(config, secrets, store, persist_fallback=not dry_run)
         except SecretUnavailable as exc:
             raise StartupProblem([str(exc)]) from exc
         chat_id, user_id = chat
-        backend = CallCappedBackend(
-            raw_backend, store, config.search.claude.max_calls_per_day, lambda: local_today(config)
-        )
         try:
             await _serve(
                 config, store, backend, token, chat_id, user_id, dry_run=dry_run, stop=stop
@@ -215,16 +250,17 @@ async def run_service(
         store.close()
 
 
-async def _check_claude_at_startup(backend: CallCappedBackend, model: str) -> str | None:
-    """A broken credential is a startup problem; a busy or limited Claude is only a warning."""
+async def _check_claude_at_startup(backend: ClaudeBackend, model: str) -> str | None:
+    """A broken credential stops startup. A temporary failure only warns."""
+    provider = "ChatGPT" if backend.name == "chatgpt" else "Claude"
     try:
         await verify_backend(backend, model)
     except ClaudeTransient as exc:
-        logger.warning("Claude unavailable at startup: %s", exc)
-        return f"Claude was unavailable at startup ({type(exc).__name__})"
+        logger.warning("AI unavailable at startup: %s", exc)
+        return f"{provider} was unavailable at startup ({type(exc).__name__})"
     except ClaudeUsageLimited as exc:
-        logger.warning("Claude usage limited at startup: %s", exc)
-        return "Claude's usage limit was reached"
+        logger.warning("AI usage limited at startup: %s", exc)
+        return f"{provider}'s usage limit was reached"
     except ClaudeError as exc:
         raise StartupProblem([f"{type(exc).__name__}: {exc}"]) from exc
     return None
@@ -341,7 +377,7 @@ async def _run_daemon(
 async def _serve(
     config: AppConfig,
     store: Store,
-    backend: CallCappedBackend,
+    backend: ClaudeBackend,
     token: str,
     chat_id: int,
     user_id: int,
@@ -380,6 +416,10 @@ async def _serve(
     ):
         if not dry_run:
             await _register_commands(application, chat_id)
+        if isinstance(backend, ChatGPTWithFallback):
+            backend.notify = gateway.notify
+            if backend.fallback_notice:
+                await gateway.notify(backend.fallback_notice)
         daemon = Daemon(
             config=config,
             store=store,
@@ -389,6 +429,11 @@ async def _serve(
             portals={name: build_portal(name) for name in config.enabled_portals()},
             page=page,
             save_screenshot=lambda label: save_failure_screenshot(page, screenshots, label),
+            on_scheduled_search=(
+                backend.scheduled_search_started
+                if isinstance(backend, ChatGPTWithFallback)
+                else None
+            ),
         )
         if not dry_run:
             logger.info("apply-sathi running with the %s backend", backend.name)

@@ -153,6 +153,7 @@ class Daemon:
         save_screenshot: SaveScreenshot,
         clock: Callable[[], datetime] = utc_now,
         rng: random.Random | None = None,
+        on_scheduled_search: Callable[[], None] | None = None,
     ) -> None:
         self._config = config
         self._store = store
@@ -164,6 +165,7 @@ class Daemon:
         self._save_screenshot = save_screenshot
         self._clock = clock
         self._rng = rng or random.Random()
+        self._on_scheduled_search = on_scheduled_search
         self._blocked_until_search = False
         self._next_apply_at: datetime | None = None
         self._last_logged_error: str | None = None
@@ -344,9 +346,10 @@ class Daemon:
                 await self._usage_limited(exc)
                 break
             except ClaudeAuthError as exc:
+                provider = "Claude" if self._config.ai.provider == "claude" else "The AI provider"
                 await self.pause(
-                    f"Claude did not accept its sign-in ({exc})",
-                    f"Fix the Claude sign-in first, then resume: {RESUME_COMMAND}",
+                    f"{provider} did not accept its sign-in ({exc})",
+                    f"Fix the AI provider sign-in first, then resume: {RESUME_COMMAND}",
                 )
                 break
             eligibility = assess_eligibility(
@@ -383,12 +386,12 @@ class Daemon:
 
     async def _usage_limited(self, exc: ClaudeUsageLimited) -> None:
         today = self._local_now().date().isoformat()
-        logger.warning("Claude usage limited: %s", exc)
+        logger.warning("AI usage limited: %s", exc)
         if self._store.get_setting(Setting.USAGE_LIMIT_ALERT_DAY) == today:
             return
         self._store.set_setting(Setting.USAGE_LIMIT_ALERT_DAY, today)
         await self._gateway.notify(
-            f"⏳ Claude's usage limit is reached ({exc}). "
+            f"⏳ The AI provider reached a usage limit ({exc}). "
             "I'll score the rest at the next search time."
         )
 
@@ -701,6 +704,8 @@ class Daemon:
             )
             if slots and await self.logged_in():
                 self._blocked_until_search = False
+                if self._on_scheduled_search is not None:
+                    self._on_scheduled_search()
                 await self.search_and_score()
                 for slot in slots:
                     self._store.mark_search_ran(today, slot)

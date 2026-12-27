@@ -1,0 +1,3 @@
+# Applies to every profile. Restart Apply Sathi after changing the provider.
+provider: chatgpt  # chatgpt | claude
+chatgpt_model: gpt-6.2-sol

@@ -57,6 +57,7 @@ class ClaudeUsage:
 class ClaudeResult[R: BaseModel]:
     output: R
     usage: ClaudeUsage = field(default_factory=ClaudeUsage)
+    provider: str = "claude"
 
 
 class ClaudeBackend(Protocol):

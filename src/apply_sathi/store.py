@@ -75,6 +75,7 @@ class Setting(StrEnum):
     CONSECUTIVE_FAILURES = "consecutive_failures"
     LAST_DIGEST_DAY = "last_digest_day"
     USAGE_LIMIT_ALERT_DAY = "usage_limit_alert_day"
+    CHATGPT_FALLBACK_REASON = "chatgpt_fallback_reason"
     COUNTER_MESSAGE_ID = "counter_message_id"
     COUNTER_DAY = "counter_day"
 
