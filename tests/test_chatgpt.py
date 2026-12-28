@@ -12,17 +12,19 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from apply_sathi.chatgpt import auth
-from apply_sathi.chatgpt.backend import ChatGPTBackend
+from apply_sathi.chatgpt.backend import ChatGPTBackend, _failure, _response_schema
 from apply_sathi.chatgpt.fallback import ChatGPTWithFallback
 from apply_sathi.claude.backend import (
     ClaudeAuthError,
     ClaudeRequest,
+    ClaudeRequestRejected,
     ClaudeTransient,
     ClaudeUsageLimited,
     encode_untrusted,
 )
 from apply_sathi.claude.factory import Ping
 from apply_sathi.config import load_config
+from apply_sathi.scoring import FitScore
 from apply_sathi.store import Store
 from fakes import ScriptedBackend
 
@@ -42,6 +44,23 @@ def test_provider_is_configured_once_for_the_project(make_project: Callable[...,
 
 def _request() -> ClaudeRequest[Ping]:
     return ClaudeRequest("claude-test", "Synthetic instructions", encode_untrusted({"id": 1}), Ping)
+
+
+def test_scoring_schema_inlines_nested_objects_and_keeps_local_bounds() -> None:
+    schema = _response_schema(FitScore)
+    assert "$defs" not in schema
+    assert "$ref" not in json.dumps(schema)
+    fields = schema["properties"]
+    assert fields["score"]["type"] == "integer"
+    assert "minimum" not in fields["score"]
+    eligibility = fields["eligibility"]
+    assert eligibility["additionalProperties"] is False
+    assert eligibility["properties"]["bond"]["anyOf"][0]["additionalProperties"] is False
+    assert FitScore.model_json_schema()["properties"]["score"]["maximum"] == 100
+
+
+def test_schema_rejection_is_not_an_authentication_failure() -> None:
+    assert isinstance(_failure({"code": "invalid_json_schema"}, 400), ClaudeRequestRejected)
 
 
 async def test_chatgpt_uses_public_responses_endpoint_and_strict_schema(

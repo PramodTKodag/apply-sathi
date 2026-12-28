@@ -20,6 +20,10 @@ class ClaudeAuthError(ClaudeError):
     """Credential missing, expired or of the wrong kind. Stops the run."""
 
 
+class ClaudeRequestRejected(ClaudeError):
+    """A provider rejected the request configuration before inference."""
+
+
 class ClaudeUsageLimited(ClaudeError):
     """Plan limit, spend limit or the tool's own daily call cap. Defer until the next search."""
 

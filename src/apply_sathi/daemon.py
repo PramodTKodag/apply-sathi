@@ -19,6 +19,7 @@ from apply_sathi.claude.backend import (
     ClaudeAuthError,
     ClaudeInvalidOutput,
     ClaudeRefused,
+    ClaudeRequestRejected,
     ClaudeTransient,
     ClaudeUsageLimited,
 )
@@ -329,7 +330,11 @@ class Daemon:
         threshold = self._config.search.scoring.apply_threshold
         auto = self._config.search.behaviour.approval_mode == "auto_when_confident"
         scored: list[int] = []
-        for job in self._store.jobs_with_status(JobStatus.DISCOVERED):
+        pending = self._store.jobs_with_status(JobStatus.DISCOVERED)
+        if pending:
+            logger.info("Scoring %d discovered jobs", len(pending))
+        for index, job in enumerate(pending, start=1):
+            logger.info("Scoring job %d/%d (id %d)", index, len(pending), job.id)
             try:
                 assessment = await self._scorer.score(
                     job, lambda score, job_id=job.id: self._store.record_first_pass(job_id, score)
@@ -344,6 +349,12 @@ class Daemon:
                 continue
             except ClaudeUsageLimited as exc:
                 await self._usage_limited(exc)
+                break
+            except ClaudeRequestRejected as exc:
+                await self.pause(
+                    str(exc),
+                    f"Resume after correcting the AI request: {RESUME_COMMAND}",
+                )
                 break
             except ClaudeAuthError as exc:
                 provider = "Claude" if self._config.ai.provider == "claude" else "The AI provider"
@@ -419,6 +430,8 @@ class Daemon:
         if not await self.check_logins(dry_run=True):
             return
         await self.search_and_score(dry_run=True)
+        if self.paused_reason():
+            return
         summary = format_practice_run_summary(self._store.status_counts_since(started))
         await self._gateway.notify(summary)
 

@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import logging
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from apply_sathi.claude.backend import (
     ClaudeInvalidOutput,
     ClaudeRefused,
     ClaudeRequest,
+    ClaudeRequestRejected,
     ClaudeResult,
     ClaudeTransient,
     ClaudeUsage,
@@ -25,6 +28,13 @@ from apply_sathi.claude.backend import (
 
 _LIMIT_CODES = ("subscription_sharing_usage_limit_exceeded", "rate_limit_exceeded")
 _UNAVAILABLE = {"subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"}
+logger = logging.getLogger(__name__)
+
+
+def _error_identifier(value: object) -> str:
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.\[\]-]{1,100}", value):
+        return value
+    return "unavailable"
 
 
 def _failure(error: object, status: int = 0) -> ClaudeError:
@@ -41,21 +51,35 @@ def _failure(error: object, status: int = 0) -> ClaudeError:
     ):
         return ClaudeAuthError(f"ChatGPT denied access to plan usage. {RECONNECT}")
     if status in (400, 404):
-        return ClaudeAuthError(
-            "ChatGPT rejected the request. Check the model in config/ai.yaml and run the check."
-        )
+        if code == "invalid_json_schema":
+            return ClaudeRequestRejected("ChatGPT rejected the scoring or answer schema.")
+        return ClaudeRequestRejected("ChatGPT rejected the request. Check config/ai.yaml.")
     return ClaudeInvalidOutput("ChatGPT could not complete the response.")
 
 
-def _strict_objects(node: object) -> None:
-    if isinstance(node, dict):
-        if node.get("type") == "object":
-            node["additionalProperties"] = False
-        for value in node.values():
-            _strict_objects(value)
-    elif isinstance(node, list):
-        for value in node:
-            _strict_objects(value)
+def _response_schema(model: type[BaseModel]) -> dict[str, Any]:
+    schema = model.model_json_schema()
+    definitions = schema.pop("$defs", {})
+
+    def normalize(node: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(node)
+        if ref := normalized.pop("$ref", None):
+            normalized = {**definitions[ref.removeprefix("#/$defs/")], **normalized}
+        if normalized.get("type") == "object":
+            normalized["additionalProperties"] = False
+            normalized["properties"] = {
+                name: normalize(value) for name, value in normalized["properties"].items()
+            }
+        if "items" in normalized:
+            normalized["items"] = normalize(normalized["items"])
+        if "anyOf" in normalized:
+            normalized["anyOf"] = [normalize(option) for option in normalized["anyOf"]]
+        # Keep numeric bounds in the prompt and enforce them with the original Pydantic model.
+        for keyword in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+            normalized.pop(keyword, None)
+        return normalized
+
+    return normalize(schema)
 
 
 async def _events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
@@ -117,8 +141,6 @@ class ChatGPTBackend:
         return None
 
     async def complete[R: BaseModel](self, request: ClaudeRequest[R]) -> ClaudeResult[R]:
-        schema = request.response_model.model_json_schema()
-        _strict_objects(schema)
         payload = {
             "model": self._model,
             "instructions": request.system_prompt,
@@ -127,7 +149,7 @@ class ChatGPTBackend:
                 "format": {
                     "type": "json_schema",
                     "name": request.response_model.__name__,
-                    "schema": schema,
+                    "schema": _response_schema(request.response_model),
                     "strict": True,
                 }
             },
@@ -160,6 +182,14 @@ class ChatGPTBackend:
                         error = body.get("error")
                 except ValueError:
                     pass
+                details = error if isinstance(error, dict) else {}
+                logger.warning(
+                    "ChatGPT request rejected: HTTP %d, schema=%s, code=%s, param=%s",
+                    response.status_code,
+                    model.__name__,
+                    _error_identifier(details.get("code") or details.get("type")),
+                    _error_identifier(details.get("param")),
+                )
                 raise _failure(error, response.status_code)
             async for event in _events(response):
                 kind = event.get("type")
