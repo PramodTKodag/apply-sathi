@@ -2,7 +2,7 @@
 
 A supervised job-application assistant that runs on your Mac. It searches job portals you
 choose (Naukri and Internshala), filters and scores each job against your resume with
-Claude, sends every match to you on Telegram for Approve/Skip, and applies only to the jobs
+ChatGPT or Claude, sends every match to you on Telegram for Approve/Skip, and applies only to the jobs
 you approve.
 Application questions are answered from your own profile facts; anything uncertain is sent
 to you instead of guessed.
@@ -29,7 +29,9 @@ to you instead of guessed.
 - Platform: built and tested on macOS only (launchd service; headed Chrome needs a desktop
   session). Other systems are untested.
 - A Telegram account
-- One Claude option:
+- ChatGPT Plus or Pro for the default testing provider, with Claude Code signed in for fallback.
+  See [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source).
+- When running on Claude, choose one of these options:
   - `claude_code` (default): Claude Code installed and logged in on this Mac with a Claude
     Pro or Max subscription
   - `anthropic_api`: an Anthropic API key (billed per use)
@@ -41,7 +43,7 @@ uv sync --locked
 uv run apply-sathi profile create <id>     # e.g. `me`; makes profiles/<id>/
 ```
 
-Everything personal lives in `profiles/<id>/`. Commands take `--profile <id>`; leave it out
+Profile data lives in `profiles/<id>/`. Commands take `--profile <id>`; leave it out
 to use the active profile. `profile create` does not activate anything, so until step 8's
 `profile use` you must pass `--profile <id>`.
 
@@ -59,14 +61,22 @@ in `profiles/<id>/config/search.yaml`, also run
    own floor; see [Freshers and early-career](#freshers-and-early-career). Both files are gitignored.
    Put your resume PDF where `resume_path` points (relative to `profiles/<id>/`). Set `reviewed: true` in `profile.yaml`
    once every fact is checked; `run` needs it, together with both CTC values. Facts listed
-   under `never_disclose` are never sent to Claude; the bot may fill them on portal forms
+   under `never_disclose` are never sent to the AI provider; the bot may fill them on portal forms
    from your profile.
    New to work? See [Freshers and early-career](#freshers-and-early-career) first.
-2. **Claude.** Set `claude.backend` in `profiles/<id>/config/search.yaml` to match:
-   - `claude_code` (default): Claude Code must be installed and logged in on this Mac with
-     a Pro or Max subscription. If it is not, run `claude`, then `/login`, once. apply-sathi
-     stores nothing for this option.
-   - `anthropic_api`: create a key in the Anthropic Console, then run
+2. **AI provider.** Set `provider` in `config/ai.yaml`. This setting applies to all profiles
+   and every AI request. Restart Apply Sathi after editing it.
+   - **`chatgpt`** is the testing default. Run `uv run apply-sathi chatgpt login` once and allow
+     plan usage in the browser. Eligible requests use your ChatGPT allowance. The shared session
+     is stored in owner-only files under `data/chatgpt/`. Run `uv run apply-sathi chatgpt logout`
+     to remove the local session. Revoke server-side access in ChatGPT settings.
+   - ChatGPT switches to the existing Claude Code login on a usage limit or a temporary outage
+     that persists after one retry. The bot sends a Telegram notice and stays on Claude Code
+     until the next scheduled search. An expired or revoked ChatGPT login requires reconnecting.
+     The profile's `claude.max_calls_per_day` cap is tracked separately for each provider.
+     Use [ChatGPT Settings → Usage](https://chatgpt.com/#settings/Usage) to manage the app's allowance.
+   - **`claude`** uses the existing `claude.backend` in each profile. Keep `claude_code` to
+     reuse the current Claude Code login. For `anthropic_api`, use
      `uv run apply-sathi secrets set anthropic --profile <id>`.
 3. **Telegram bot.** In Telegram, message @BotFather, send `/newbot`, copy the token, then:
    ```bash

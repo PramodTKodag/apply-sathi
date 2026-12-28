@@ -17,10 +17,13 @@ from telegram.error import Conflict, InvalidToken, TelegramError
 
 from apply_sathi import __version__
 from apply_sathi.browser import TargetClosedError, open_browser_profile
+from apply_sathi.chatgpt import auth as chatgpt_auth
+from apply_sathi.claude.backend import ClaudeError
 from apply_sathi.config import (
     PLAYWRIGHT_BROWSERS_DIRNAME,
     AppConfig,
     ConfigError,
+    chatgpt_credentials_dir,
     load_config,
 )
 from apply_sathi.inspection import inspect_portal
@@ -100,6 +103,10 @@ def build_parser() -> argparse.ArgumentParser:
     profile_commands.add_parser("use", help="switch the bot to a profile").add_argument(
         "profile_id", metavar="ID"
     )
+    chatgpt = commands.add_parser("chatgpt", help="manage the shared ChatGPT connection")
+    chatgpt_commands = chatgpt.add_subparsers(dest="chatgpt_command", required=True)
+    chatgpt_commands.add_parser("login", help="authorize ChatGPT plan usage in your browser")
+    chatgpt_commands.add_parser("logout", help="remove the local ChatGPT connection")
     secrets = commands.add_parser("secrets", help="manage Keychain secrets")
     secrets_commands = secrets.add_subparsers(dest="secrets_command", required=True)
     secrets_set = secrets_commands.add_parser(
@@ -152,6 +159,8 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
         if args.profile_command == "use":
             return profile_use(repo_root, args.profile_id)
         return profile_list(repo_root)
+    if args.command == "chatgpt":
+        return _chatgpt_connection(repo_root, args.chatgpt_command)
     if args.command == "uninstall-service":
         return _uninstall_service()
     try:
@@ -195,6 +204,25 @@ def _dispatch(args: argparse.Namespace, repo_root: Path) -> int:
 
 
 # ---- setup ---------------------------------------------------------------------------------
+
+
+def _chatgpt_connection(repo_root: Path, command: str) -> int:
+    directory = chatgpt_credentials_dir(repo_root)
+    try:
+        if command == "login":
+            print("Continue with ChatGPT in your browser and allow plan usage.", flush=True)
+            chatgpt_auth.login(directory)
+            print("ChatGPT connected for all Apply Sathi profiles.")
+        else:
+            chatgpt_auth.logout(directory)
+            print("Local ChatGPT connection removed.")
+    except ClaudeError as exc:
+        print(exc, file=sys.stderr)
+        return EX_FAILED
+    except (OSError, ValueError):
+        print("Could not access the local ChatGPT credential store.", file=sys.stderr)
+        return EX_FAILED
+    return EX_OK
 
 
 def _secrets_set(name: SecretName, profile_id: str) -> int:

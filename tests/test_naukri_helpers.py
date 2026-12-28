@@ -313,7 +313,10 @@ def test_unusable_jobs_are_dropped_with_a_debug_log(
     assert any("search data: skipped" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("data", [None, [], {"jobs": []}, {"jobDetails": {}}, "text"])
+@pytest.mark.parametrize(
+    "data",
+    [None, [], {"jobs": []}, {"jobDetails": {}}, {"noOfJobs": 2}, {"noOfJobs": False}, "text"],
+)
 def test_search_data_without_a_job_list_is_a_layout_change(data: object) -> None:
     with pytest.raises(PageLayoutChanged, match="search data has no job list"):
         job_cards_from_search_data(data, SEARCH_PAGE)
@@ -321,3 +324,7 @@ def test_search_data_without_a_job_list_is_a_layout_change(data: object) -> None
 
 def test_empty_job_list_reads_as_no_cards() -> None:
     assert job_cards_from_search_data({"noOfJobs": 0, "jobDetails": []}, SEARCH_PAGE) == []
+
+
+def test_zero_results_can_omit_job_list() -> None:
+    assert job_cards_from_search_data({"noOfJobs": 0, "isLoggedIn": True}, SEARCH_PAGE) == []

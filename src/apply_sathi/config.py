@@ -395,6 +395,15 @@ class SearchConfig(_Strict):
         return value
 
 
+class AIConfig(_Strict):
+    provider: Literal["chatgpt", "claude"] = "claude"
+    chatgpt_model: str = Field(default="gpt-6.2-sol", min_length=1)
+
+
+def chatgpt_credentials_dir(repo_root: Path) -> Path:
+    return repo_root / "data" / "chatgpt"
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -402,6 +411,11 @@ class AppConfig(BaseModel):
     root: Path
     profile: Profile
     search: SearchConfig
+    ai: AIConfig = Field(default_factory=AIConfig)
+
+    @property
+    def chatgpt_credentials(self) -> Path:
+        return chatgpt_credentials_dir(self.root.parent.parent)
 
     def path(self, relative: Path) -> Path:
         return relative if relative.is_absolute() else self.root / relative
@@ -448,7 +462,12 @@ def load_config(repo_root: Path, profile_id: str) -> AppConfig:
         search = SearchConfig.model_validate(_read_yaml(search_path))
     except ValidationError as exc:
         raise ConfigError(_describe(search_path, exc)) from exc
-    return AppConfig(profile_id=profile_id, root=root, profile=profile, search=search)
+    ai_path = repo_root.resolve() / "config" / "ai.yaml"
+    try:
+        ai = AIConfig.model_validate(_read_yaml(ai_path)) if ai_path.exists() else AIConfig()
+    except ValidationError as exc:
+        raise ConfigError(_describe(ai_path, exc)) from exc
+    return AppConfig(profile_id=profile_id, root=root, profile=profile, search=search, ai=ai)
 
 
 def dry_run_problems(config: AppConfig) -> list[str]:

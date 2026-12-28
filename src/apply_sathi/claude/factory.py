@@ -34,6 +34,11 @@ def build_backend(
     if settings.backend == "anthropic_api":
         api_key = secrets.get(SecretName.ANTHROPIC_API_KEY)
         return AnthropicApiBackend.from_api_key(api_key, timeout_seconds=settings.timeout_seconds)
+    return build_claude_code(config, base_env)
+
+
+def build_claude_code(config: AppConfig, base_env: Mapping[str, str]) -> ClaudeCodeBackend:
+    settings = config.search.claude
     work_dir = config.data_dir / "claude-work"
     work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     work_dir.chmod(0o700)
@@ -69,19 +74,22 @@ class CallCappedBackend:
         store: Store,
         max_calls_per_day: int,
         today: Callable[[], date],
+        counter: str = CLAUDE_CALLS_COUNTER,
     ) -> None:
         self.name = inner.name
         self._inner = inner
         self._store = store
         self._limit = max_calls_per_day
         self._today = today
+        self._counter = counter
 
     async def preflight(self) -> None:
         await self._inner.preflight()
 
     async def complete[R: BaseModel](self, request: ClaudeRequest[R]) -> ClaudeResult[R]:
-        if not self._store.try_consume_daily(self._today(), CLAUDE_CALLS_COUNTER, self._limit):
-            raise ClaudeUsageLimited(f"daily Claude call cap of {self._limit} reached")
+        if not self._store.try_consume_daily(self._today(), self._counter, self._limit):
+            provider = "Claude" if self._counter == CLAUDE_CALLS_COUNTER else "ChatGPT"
+            raise ClaudeUsageLimited(f"daily {provider} call cap of {self._limit} reached")
         return await self._inner.complete(request)
 
     async def close(self) -> None:

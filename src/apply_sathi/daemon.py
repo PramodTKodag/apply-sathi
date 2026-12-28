@@ -19,6 +19,7 @@ from apply_sathi.claude.backend import (
     ClaudeAuthError,
     ClaudeInvalidOutput,
     ClaudeRefused,
+    ClaudeRequestRejected,
     ClaudeTransient,
     ClaudeUsageLimited,
 )
@@ -153,6 +154,7 @@ class Daemon:
         save_screenshot: SaveScreenshot,
         clock: Callable[[], datetime] = utc_now,
         rng: random.Random | None = None,
+        on_scheduled_search: Callable[[], None] | None = None,
     ) -> None:
         self._config = config
         self._store = store
@@ -164,6 +166,7 @@ class Daemon:
         self._save_screenshot = save_screenshot
         self._clock = clock
         self._rng = rng or random.Random()
+        self._on_scheduled_search = on_scheduled_search
         self._blocked_until_search = False
         self._next_apply_at: datetime | None = None
         self._last_logged_error: str | None = None
@@ -327,7 +330,11 @@ class Daemon:
         threshold = self._config.search.scoring.apply_threshold
         auto = self._config.search.behaviour.approval_mode == "auto_when_confident"
         scored: list[int] = []
-        for job in self._store.jobs_with_status(JobStatus.DISCOVERED):
+        pending = self._store.jobs_with_status(JobStatus.DISCOVERED)
+        if pending:
+            logger.info("Scoring %d discovered jobs", len(pending))
+        for index, job in enumerate(pending, start=1):
+            logger.info("Scoring job %d/%d (id %d)", index, len(pending), job.id)
             try:
                 assessment = await self._scorer.score(
                     job, lambda score, job_id=job.id: self._store.record_first_pass(job_id, score)
@@ -343,10 +350,17 @@ class Daemon:
             except ClaudeUsageLimited as exc:
                 await self._usage_limited(exc)
                 break
-            except ClaudeAuthError as exc:
+            except ClaudeRequestRejected as exc:
                 await self.pause(
-                    f"Claude did not accept its sign-in ({exc})",
-                    f"Fix the Claude sign-in first, then resume: {RESUME_COMMAND}",
+                    str(exc),
+                    f"Resume after correcting the AI request: {RESUME_COMMAND}",
+                )
+                break
+            except ClaudeAuthError as exc:
+                provider = "Claude" if self._config.ai.provider == "claude" else "The AI provider"
+                await self.pause(
+                    f"{provider} did not accept its sign-in ({exc})",
+                    f"Fix the AI provider sign-in first, then resume: {RESUME_COMMAND}",
                 )
                 break
             eligibility = assess_eligibility(
@@ -383,12 +397,12 @@ class Daemon:
 
     async def _usage_limited(self, exc: ClaudeUsageLimited) -> None:
         today = self._local_now().date().isoformat()
-        logger.warning("Claude usage limited: %s", exc)
+        logger.warning("AI usage limited: %s", exc)
         if self._store.get_setting(Setting.USAGE_LIMIT_ALERT_DAY) == today:
             return
         self._store.set_setting(Setting.USAGE_LIMIT_ALERT_DAY, today)
         await self._gateway.notify(
-            f"⏳ Claude's usage limit is reached ({exc}). "
+            f"⏳ The AI provider reached a usage limit ({exc}). "
             "I'll score the rest at the next search time."
         )
 
@@ -416,6 +430,8 @@ class Daemon:
         if not await self.check_logins(dry_run=True):
             return
         await self.search_and_score(dry_run=True)
+        if self.paused_reason():
+            return
         summary = format_practice_run_summary(self._store.status_counts_since(started))
         await self._gateway.notify(summary)
 
@@ -701,6 +717,8 @@ class Daemon:
             )
             if slots and await self.logged_in():
                 self._blocked_until_search = False
+                if self._on_scheduled_search is not None:
+                    self._on_scheduled_search()
                 await self.search_and_score()
                 for slot in slots:
                     self._store.mark_search_ran(today, slot)

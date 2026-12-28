@@ -182,6 +182,11 @@ def is_search_data_url(url: str) -> bool:
 
 def job_cards_from_search_data(data: object, page_url: str) -> list[JobCard]:
     """Job cards from a search-results response; jobs without a usable Naukri link are dropped."""
+    if isinstance(data, dict) and "jobDetails" not in data:
+        # Naukri omits the list entirely when a search returns zero jobs.
+        count = data.get("noOfJobs")
+        if type(count) is int and count == 0:
+            return []
     if not isinstance(data, dict) or not isinstance(data.get("jobDetails"), list):
         raise PageLayoutChanged("search data has no job list")
     cards = (_job_card_from_search_job(job, page_url) for job in data["jobDetails"])

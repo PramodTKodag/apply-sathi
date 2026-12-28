@@ -269,6 +269,7 @@ class AnswerSource(StrEnum):
     SAVED = "saved"
     RULE = "rule"
     CLAUDE = "claude"
+    CHATGPT = "chatgpt"
     HUMAN = "human"
     PROFILE = "profile"
 
@@ -1007,7 +1008,7 @@ class AnswerResolver:
             logger.info("job %s: no usable answer from the user", job.id)
             return None
         if suggestion is not None and final == suggestion.text:
-            return ResolvedAnswer(final, AnswerSource.CLAUDE, suggestion.fact_keys)
+            return ResolvedAnswer(final, suggestion.source, suggestion.fact_keys)
         return ResolvedAnswer(final, AnswerSource.HUMAN)
 
     async def _suggest(self, job: JobRecord, question: Question) -> ResolvedAnswer | None:
@@ -1028,14 +1029,14 @@ class AnswerResolver:
                 )
             )
         except ClaudeError as exc:
-            logger.warning("job %s: Claude gave no answer (%s); asking the user", job.id, exc)
+            logger.warning("job %s: AI provider gave no answer (%s); asking the user", job.id, exc)
             return None
         problem = validate_claude_answer(result.output, question, self._profile)
         if problem is not None:
-            logger.info("job %s: Claude's answer rejected: %s", job.id, problem)
+            logger.info("job %s: AI answer rejected: %s", job.id, problem)
             return None
         if question.kind is QuestionKind.MULTI_CHOICE:
             text = _in_option_order(question, result.output.choices)
         else:
             text = result.output.answer.strip()
-        return ResolvedAnswer(text, AnswerSource.CLAUDE, tuple(result.output.fact_keys))
+        return ResolvedAnswer(text, AnswerSource(result.provider), tuple(result.output.fact_keys))
